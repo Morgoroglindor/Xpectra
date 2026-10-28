@@ -132,3 +132,19 @@ def test_noisy_short_end_masked_without_over_range(dsw_file):
     assert spectra.cutoff(*clean.sorted()) is None
     flat = np.full(601, 0.003) + np.random.default_rng(2).normal(0, 0.0005, 601)
     assert spectra.find_peaks(x[::-1], flat, 5) == []      # a blank has no peaks
+
+
+def test_plain_tables(tmp_path):
+    k = tmp_path / 'k.csv'
+    k.write_text('Tempo (h);Abs 450\n0;0,90\n0,5;0,80\n1;0,70\n')       # ; with decimal commas, hours
+    f = cary_reader.read(str(k))
+    assert isinstance(f, cary_reader.TableFile)
+    assert list(f.columns[0].x) == [0, 30, 60] and f.columns[0].y[1] == pytest.approx(0.8)
+    s = tmp_path / 's.csv'
+    s.write_text('wavelength_nm,amostra1,amostra2\n400,0.1,0.2\n401,0.2,0.3\n402,0.3,0.4\n')
+    f = cary_reader.read(str(s))
+    assert [t.name for t in f.traces] == ['amostra1', 'amostra2'] and f.traces[0].x_label == 'wavelength_nm'
+    bad = tmp_path / 'b.csv'
+    bad.write_text('nome,valor\n1,2\n3,4\n')
+    with pytest.raises(ValueError):
+        cary_reader.read(str(bad))

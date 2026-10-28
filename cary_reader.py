@@ -1,8 +1,11 @@
 """
-cary_reader.py - reads Varian / Agilent Cary WinUV scan files (.DSW data, .BSW baseline) and the instrument's CSV export.
+cary_reader.py - reads Varian / Agilent Cary WinUV scan files (.DSW data, .BSW baseline), the instrument's CSV export,
+and plain CSV tables: spectra (first column wavelength) or kinetics (first column time, e.g. tempo_min,abs_maxima,...).
 
     f = cary_reader.read('sample.DSW')      # CaryFile: f.traces is a list of Trace
     t = f.traces[0]; t.name, t.x, t.y, t.info['Instrument'], t.collected
+    k = cary_reader.read('cinetica.csv')    # TableFile: k.columns is a list of Column (x = minutes)
+    f.entries / k.entries                   # what the file holds, whichever kind it is
 
 Binary layout (worked out from Cary 50 / Scan 3.00 files; checked against the CSV the instrument exported for the same
 scans, which it matched to the last digit):
@@ -78,12 +81,62 @@ class CaryFile:
     path: str
     traces: list
 
+    @property
+    def entries(self):
+        return self.traces
+
+
+@dataclass
+class Column:
+    """One column of a kinetics table against time (minutes)."""
+    name: str                                               # the column header: 'abs_maxima'
+    x: np.ndarray                                           # minutes
+    y: np.ndarray
+    path: str = ''
+    index: int = 0
+    count: int = 1
+    time_header: str = ''                                   # the time column's header: 'tempo_min'
+
+    is_blank = False
+
+    @property
+    def is_wavelength(self):
+        """A wavelength column (lambda_maximo_nm): drawn on its own nm axis."""
+        return bool(_WL_HEAD.search(self.name))
+
+    @property
+    def file_name(self):
+        return os.path.basename(self.path)
+
+    @property
+    def label(self):
+        stem = os.path.splitext(self.file_name)[0]
+        return f'{stem}: {self.name}' if self.count > 1 else stem
+
+
+@dataclass
+class TableFile:
+    path: str
+    columns: list
+    rows: list = field(default_factory=list)                # the file's text rows (header first), for the details
+
+    @property
+    def entries(self):
+        return self.columns
+
 
 def read(path):
-    """Read a .DSW / .BSW / exported .csv file. Raises ValueError when the file is not one of these."""
+    """Read a .DSW / .BSW file, a Cary .csv export or a plain CSV table (CaryFile, or TableFile for a kinetics table).
+    Raises ValueError when the file is none of these."""
     ext = os.path.splitext(path)[1].lower()
     if ext == '.csv':
-        traces = read_csv(path)
+        try:
+            traces = read_csv(path)
+        except ValueError:
+            table = read_table(path)
+            if isinstance(table, TableFile):
+                return table
+            traces = table
     else:
         with open(path, 'rb') as fh:
             traces = parse_binary(fh.read())
@@ -91,7 +144,7 @@ def read(path):
         raise ValueError(f'No spectra found in {os.path.basename(path)}')
     for i, t in enumerate(traces):
         t.path, t.index, t.count = path, i, len(traces)
-        t.info = parse_info(t.lines)
+        t.info = parse_info(t.lines) if t.lines else (t.info or {})
     return CaryFile(path, traces)
 
 
@@ -208,6 +261,63 @@ def read_csv(path):
         lines = [l for l in blocks.get(name, []) if l]
         out.append(Trace(name, np.array(xs), np.array(ys), lines))
     return [t for t in out if len(t.x)]
+
+
+# ------------------------------------------------------------------------------------------------ plain CSV tables
+_TIME_HEAD = re.compile(r'^\s*(tempo|time|t\b|t_|min|minutes?|hora|hours?|h\b|seg|s\b|sec|seconds?)', re.I)
+_WL_HEAD = re.compile(r'lambda|λ|comprimento|wavelength|wl\b|\bnm\b|_nm\b|\(nm\)', re.I)
+
+
+def _time_factor(header):
+    """Minutes per unit of a time column, from its header: tempo_min / time (h) / t_s."""
+    h = header.lower()
+    if re.search(r'(\b|_|\()(h|hora|horas|hours?)(\b|_|\))', h):
+        return 60.0
+    if re.search(r'(\b|_|\()(s|seg|sec|seconds?|segundos?)(\b|_|\))', h):
+        return 1 / 60
+    return 1.0
+
+
+def _number(s, comma):
+    s = s.strip()
+    return float(s.replace(',', '.') if comma else s)
+
+
+def read_table(path):
+    """A CSV with a header row and numeric columns. First column time (tempo_min, time (h), t_s) -> TableFile with one
+    Column per other column (x in minutes); first column wavelength -> a Trace per other column (spectra).
+    Separators , ; or tab; with ; a decimal comma is accepted."""
+    with open(path, newline='', encoding='utf-8-sig', errors='replace') as fh:
+        text = fh.read()
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 3:
+        raise ValueError('Not a table: fewer than two rows of numbers')
+    sep = max((';', '\t', ','), key=lambda c: lines[0].count(c))
+    comma = sep != ','
+    rows = list(csv.reader(lines, delimiter=sep))
+    head = [h.strip() for h in rows[0]]
+    while head and not head[-1]:
+        head.pop()
+    data = []
+    for r in rows[1:]:
+        try:
+            data.append([_number(c, comma) if c.strip() else np.nan for c in r[:len(head)]])
+        except ValueError:
+            break                                           # text after the numbers (notes): stop there
+    if len(head) < 2 or len(data) < 2 or any(len(r) < len(head) for r in data):
+        raise ValueError('Not a Cary file or a table with a header and numeric columns')
+    a = np.array(data, float)
+    first = head[0]
+    if _TIME_HEAD.search(first):
+        x = a[:, 0] * _time_factor(first)
+        cols = [Column(h or f'column {k}', x.copy(), a[:, k], path, k - 1, len(head) - 1, first)
+                for k, h in enumerate(head[1:], 1)]
+        return TableFile(path, cols, lines[:200])
+    if _WL_HEAD.search(first):
+        return [Trace(h or f'column {k}', a[:, 0].copy(), a[:, k], [], {'X Mode': first, 'Y Mode': 'Abs'})
+                for k, h in enumerate(head[1:], 1)]
+    raise ValueError(f'Not a Cary file, and the first column ("{first}") is neither time (tempo_min, time) '
+                     'nor wavelength (wavelength_nm, lambda)')
 
 
 # ------------------------------------------------------------------------------------------------ the text

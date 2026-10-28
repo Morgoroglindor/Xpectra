@@ -23,7 +23,7 @@ from plotcanvas import PlotCanvas
 from version import __version__
 
 APP_NAME = 'UV viewer'
-FILTER = 'Cary UV-vis files (*.dsw *.DSW *.bsw *.BSW *.csv *.CSV);;All files (*)'
+FILTER = 'Cary UV-vis files and CSV tables (*.dsw *.DSW *.bsw *.BSW *.csv *.CSV);;All files (*)'
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
@@ -388,7 +388,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_paths(self, paths):
         """Open files and folders (a folder: its .DSW files, or its .csv exports when it has no .DSW)."""
-        todo = []
+        todo, errors = [], []
         for p in paths:
             if os.path.isdir(p):
                 todo += folder_files(p)
@@ -396,7 +396,9 @@ class MainWindow(QtWidgets.QMainWindow):
             elif os.path.isfile(p):
                 todo.append(p)
                 add_recent(p)
-        errors, opened = [], 0
+            else:                                           # e.g. on a USB drive that is not plugged in
+                errors.append(f'{p}: not found')
+        opened, tables = 0, 0
         known = {os.path.normcase(os.path.abspath(f.path)) for f in self.files}
         for p in todo:
             if os.path.normcase(os.path.abspath(p)) in known:
@@ -408,6 +410,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 errors.append(f'{os.path.basename(p)}: {e}')
                 continue
             self._add_file(f); opened += 1
+            tables += isinstance(f, cary_reader.TableFile)
+        if tables and tables == opened:                     # only kinetics tables: that is where they show
+            self.tabs.setCurrentIndex(1)
         if todo:
             theme.settings().setValue('last_dir', os.path.dirname(os.path.abspath(todo[0])))
         if errors:
@@ -423,7 +428,7 @@ class MainWindow(QtWidgets.QMainWindow):
             item.setToolTip(0, f.path)
             item.setData(0, ROLE_TRACE, f)
             item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable | QtCore.Qt.ItemFlag.ItemIsAutoTristate)
-            for t in f.traces:
+            for t in f.entries:
                 if id(t) not in self.colors:
                     self.colors[id(t)] = COLORS[self._next_color % len(COLORS)]; self._next_color += 1
                 child = QtWidgets.QTreeWidgetItem([self._trace_text(t)])
@@ -437,14 +442,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.files.append(f); self.tree.addTopLevelItem(item)
             else:
                 self.files.insert(at, f); self.tree.insertTopLevelItem(at, item)
-            item.setExpanded(len(f.traces) > 1)
-            if len(f.traces) == 1:                          # one spectrum: the file row is enough, colour on it
-                item.setIcon(0, swatch(self.colors[id(f.traces[0])]))
+            item.setExpanded(len(f.entries) > 1)
+            if len(f.entries) == 1:                         # one spectrum: the file row is enough, colour on it
+                item.setIcon(0, swatch(self.colors[id(f.entries[0])]))
         finally:
             self._building = False
         return item
 
     def _trace_text(self, t):
+        if isinstance(t, cary_reader.Column):
+            return f'{t.name}   (vs {t.time_header or "time"})'
         c = t.collected
         return f'{t.name}' + (f'   {c:%H:%M:%S}' if c else '')
 
@@ -484,9 +491,9 @@ class MainWindow(QtWidgets.QMainWindow):
         except Exception as e:
             self.statusBar().showMessage(f'{names[i]}: {e}', 6000); return
         at = self.tree.indexOfTopLevelItem(it)
-        old = [t for t in f.traces]
+        old = list(f.entries)
         self.files.remove(f); self.tree.takeTopLevelItem(at)
-        for o, t in zip(old, nf.traces):                    # the replacement keeps the colours
+        for o, t in zip(old, nf.entries):                    # the replacement keeps the colours
             self.colors[id(t)] = self.colors.get(id(o), COLORS[0])
         new = self._add_file(nf, at)
         self.tree.setCurrentItem(new.child(0) if new.childCount() > 1 else new)
@@ -502,9 +509,27 @@ class MainWindow(QtWidgets.QMainWindow):
             for k in range(it.childCount()):
                 ch = it.child(k)
                 t = ch.data(0, ROLE_TRACE)
+                if not isinstance(t, cary_reader.Trace):    # a kinetics table column: see table_columns()
+                    continue
                 if for_plot and t.is_blank and self.hide_blanks.isChecked():
                     continue
                 if not ticked_only or ch.checkState(0) == QtCore.Qt.CheckState.Checked:
+                    out.append(t)
+        return out
+
+    def column_name(self, col, cols):
+        """'abs_maxima' when the ticked columns all come from one file, else 'file: abs_maxima'."""
+        return col.name if len({c.path for c in cols}) <= 1 else col.label
+
+    def table_columns(self):
+        """The ticked columns of the open kinetics tables (CSV files of time against values)."""
+        out = []
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            for k in range(it.childCount()):
+                ch = it.child(k)
+                t = ch.data(0, ROLE_TRACE)
+                if isinstance(t, cary_reader.Column) and ch.checkState(0) == QtCore.Qt.CheckState.Checked:
                     out.append(t)
         return out
 
@@ -540,10 +565,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _item_double_clicked(self, item, col):
         t = item.data(0, ROLE_TRACE)
-        if isinstance(t, cary_reader.CaryFile):
-            if len(t.traces) != 1:
+        if isinstance(t, (cary_reader.CaryFile, cary_reader.TableFile)):
+            if len(t.entries) != 1:
                 return
-            t = t.traces[0]
+            t = t.entries[0]
         c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.colors[id(t)]), self, f'Colour of {t.label}')
         if c.isValid():
             self.colors[id(t)] = c.name()
@@ -573,10 +598,17 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_details(self):
         it = self.tree.currentItem()
         obj = it.data(0, ROLE_TRACE) if it is not None else None
-        if isinstance(obj, cary_reader.CaryFile):
-            obj = obj.traces[0]
+        if isinstance(obj, (cary_reader.CaryFile, cary_reader.TableFile)):
+            obj = obj.entries[0]
         if obj is None:
             self.details.setPlainText(''); return
+        if isinstance(obj, cary_reader.Column):
+            f = next((f for f in self.files if obj in f.entries), None)
+            head = [f'{obj.file_name}  ·  kinetics table, column {obj.index + 1}: {obj.name}', obj.path,
+                    f'{len(obj.x)} rows, {np.nanmin(obj.x):g} – {np.nanmax(obj.x):g} min ({obj.time_header})'
+                    + ('; drawn on the nm axis' if obj.is_wavelength else ''), '']
+            self.details.setPlainText('\n'.join(head + (f.rows if f else [])))
+            return
         x = obj.x
         head = [f'{obj.file_name}  ·  spectrum {obj.index + 1}: {obj.name}', obj.path,
                 f'{len(x)} points, {np.nanmin(x):g} – {np.nanmax(x):g} ({obj.x_label}), y: {obj.y_label}', '']
@@ -741,6 +773,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def draw_kinetics(self, traces, canvas=None):
         c = canvas or self.kin_plot
         ax = c.ax; ax.clear()
+        if c.ax2 is not None:
+            c.ax2.remove(); c.ax2 = None
+        cols = self.table_columns()
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(traces) if wls else []
         timed = [r for r in rows if r[1] is not None]
@@ -757,13 +792,43 @@ class MainWindow(QtWidgets.QMainWindow):
                 col = COLORS[k % len(COLORS)]; k += 1
                 ax.plot(t, a, 'o-' if self.k_lines.isChecked() else 'o', color=col, ms=5, lw=1.2,
                         label=f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm')
-        if timed:
-            ax.set_xlabel('Time (min)'); ax.set_ylabel(ylab)
+        style = 'o-' if self.k_lines.isChecked() else 'o'
+        nm_cols = [col for col in cols if col.is_wavelength]
+        for col in cols:                                    # columns of kinetics tables (CSV files)
+            y = col.y
+            if self.k_norm.isChecked() and not col.is_wavelength and len(y) and y[0] and y[0] == y[0]:
+                y = y / y[0]
+            if col.is_wavelength:
+                if c.ax2 is None:
+                    c.ax2 = ax.twinx()
+                c.ax2.plot(col.x, y, marker='o', ls='--' if self.k_lines.isChecked() else 'none', mfc='none', ms=4,
+                           lw=1.0, color=self.colors.get(id(col), COLORS[0]),
+                           label=self.column_name(col, cols))  # dashed: the nm axis
+            else:
+                ax.plot(col.x, y, style, color=self.colors.get(id(col), COLORS[0]), ms=5, lw=1.2,
+                        label=self.column_name(col, cols))
+            k += 1
+        if timed or cols:
+            ax.set_xlabel('Time (min)')
+            plain = [col for col in cols if not col.is_wavelength]
+            if timed:
+                ax.set_ylabel(ylab)
+            elif plain:                                     # one column: its own name; several: 'Value'
+                ax.set_ylabel((self.column_name(plain[0], cols) if len(plain) == 1 else 'Value')
+                              + (' / first' if self.k_norm.isChecked() else ''))
+            else:
+                ax.set_yticks([])
+            if c.ax2 is not None:
+                ax2_cols = [col for col in cols if col.is_wavelength]
+                c.ax2.set_ylabel(self.column_name(ax2_cols[0], cols) if len(ax2_cols) == 1 else 'Wavelength (nm)')
             if k > 1 or self.legend_on.isChecked():
-                ax.legend(fontsize=8, loc='best')
+                hs, ls = ax.get_legend_handles_labels()
+                if c.ax2 is not None:
+                    h2, l2 = c.ax2.get_legend_handles_labels(); hs += h2; ls += l2
+                ax.legend(hs, ls, fontsize=8, loc='best')
         else:
             if not traces:
-                msg = 'Tick the spectra of a series in the list'
+                msg = 'Tick the spectra of a series in the list, or open a kinetics table (CSV: time, values)'
             elif not wls:
                 msg = 'Type one or more wavelengths above'
             else:
@@ -772,23 +837,41 @@ class MainWindow(QtWidgets.QMainWindow):
             ax.set_xticks([]); ax.set_yticks([])
         c.style(); c.apply_view(); c.draw_idle()
         if canvas is None:
-            self._fill_kin_table(rows, wls)
+            self._fill_kin_table(*self.kinetics_table(rows, wls, cols))
         self.k_note.setStyleSheet(f"color: {theme.T['muted']};")
         missing = len(rows) - len(timed)
-        self.k_note.setText('Uses the ticked spectra and the display options of the Spectra tab (smooth, zero, normalise).'
-                            + (f'   {missing} spectra have no time and are left out of the plot.' if missing else ''))
+        note = ('Uses the ticked spectra and the display options of the Spectra tab (smooth, zero, normalise).'
+                if traces else '')
+        if cols:
+            note += ('   ' if note else '') + (f'{len(cols)} table column{"s" * (len(cols) > 1)} from CSV; '
+                                               'wavelength columns on the right-hand nm axis.')
+        self.k_note.setText(note + (f'   {missing} spectra have no time and are left out of the plot.' if missing else ''))
 
-    def _fill_kin_table(self, rows, wls):
+    def kinetics_table(self, rows, wls, cols):
+        """(header, rows) of the kinetics table: the series from spectra, then the ticked columns of kinetics tables,
+        each value under its own heading."""
+        wls = wls if rows else []                           # no spectra: no empty absorbance columns
+        header = ['Series', 'File', 'Spectrum', 'Collected', 'Time (min)'] + [f'A {w:g} nm' for w in wls] + [
+            self.column_name(c, cols) for c in cols]
+        out = [[ser or '', t.file_name, t.name, '' if t.collected is None else f'{t.collected:%Y-%m-%d %H:%M:%S}', tm,
+                *vals, *[None] * len(cols)] for t, tm, vals, ser in rows]
+        for j, c in enumerate(cols):
+            for tm, v in zip(c.x, c.y):
+                out.append([c.name, c.file_name, '', '', float(tm), *[None] * len(wls),
+                            *[float(v) if i == j else None for i in range(len(cols))]])
+        return header, out
+
+    def _fill_kin_table(self, header, rows):
         tb = self.kin_table
-        tb.setColumnCount(4 + len(wls))
-        tb.setHorizontalHeaderLabels(['Series', 'File', 'Spectrum', 'Time (min)'] + [f'A {w:g} nm' for w in wls])
+        tb.setColumnCount(len(header))
+        tb.setHorizontalHeaderLabels(header)
         tb.setRowCount(len(rows))
-        for r, (t, tm, vals, ser) in enumerate(rows):
-            cells = [ser or '', t.file_name, t.name, '' if tm is None else f'{tm:.2f}'] + [
-                f'{v:.4f}' if v == v else '' for v in vals]
+        for r, cells in enumerate(rows):
             for col, v in enumerate(cells):
-                item = QtWidgets.QTableWidgetItem(v)
-                if col >= 3:
+                if isinstance(v, float):
+                    v = '' if v != v else f'{v:.2f}' if col == 4 else f'{v:.4f}'
+                item = QtWidgets.QTableWidgetItem('' if v is None else str(v))
+                if col >= 4:
                     item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 tb.setItem(r, col, item)
 
@@ -801,7 +884,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return path
 
     def _default_name(self, suffix):
-        tr = self.all_traces()
+        tr = self.all_traces() or self.table_columns()
         base = os.path.splitext(tr[0].file_name)[0] if len(tr) == 1 else (
             os.path.basename(os.path.dirname(tr[0].path)) if tr else 'spectra')
         return f'{base}_{suffix}'
@@ -836,15 +919,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def export_kinetics(self):
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(self.all_traces()) if wls else []
-        if not rows:
+        cols = self.table_columns()
+        if not rows and not cols:
             self.statusBar().showMessage('Nothing to export: tick spectra and type a wavelength in the Kinetics tab', 6000)
             return
         path = self._ask_save('Export the kinetics table', self._default_name('kinetics.csv'), 'CSV (*.csv)')
         if path:
-            out = [(ser or '', t.file_name, t.name, '' if t.collected is None else f'{t.collected:%Y-%m-%d %H:%M:%S}', tm,
-                    *vals) for t, tm, vals, ser in rows]
-            spectra.write_table_csv(path, ['Series', 'File', 'Spectrum', 'Collected', 'Time (min)']
-                                    + [f'A {w:g} nm' for w in wls], out)
+            spectra.write_table_csv(path, *self.kinetics_table(rows, wls, cols))
             self.statusBar().showMessage(f'Saved the kinetics table to {path}', 8000)
 
     def save_figure(self):
@@ -950,7 +1031,9 @@ the absorbance at the cursor.<br><br>
 <b>Display</b>: overlay or stack, Savitzky-Golay smoothing, zero at a wavelength (removes a flat offset), normalise to
 the maximum of a range. Mask solvent cutoff leaves out the short-wavelength end where the solvent takes all
 the light (the instrument reads 10 there, or jumps about).<br><br>
-<b>Kinetics</b> (Ctrl+K): absorbance at one or more wavelengths against time over the ticked spectra. The time comes
+<b>Kinetics</b> (Ctrl+K): absorbance at one or more wavelengths against time over the ticked spectra, and the
+columns of kinetics tables you open (a CSV whose first column is time: tempo_min, time (h)…; wavelength columns such as
+lambda_maximo_nm go on a right-hand nm axis). The time comes
 from the file name (…_t30min, …_t2h, …_t0_…) or from the collection time stored in the file.
 When the same spectrum name comes back in every file (multi-cell runs: reacao, controle), each name is its own series.<br><br>
 <b>Export</b>: Ctrl+E saves what the open tab shows as CSV; File menu: the peaks table and the kinetics table.

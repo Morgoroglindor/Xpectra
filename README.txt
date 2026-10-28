@@ -43,6 +43,10 @@ Using it
     in several files (multi-cell runs: reacao, controle; a trailing number is ignored, so controle_50 is in the
     controle series), each name is its own series. "Scan name" takes the time from a number ending the scan name
     (controle_50 = 50 min: a control on its own clock) and from the file name for the others.
+  Kinetics tables: a CSV whose first column is time (tempo_min, time (h), t_s; separator , ; or tab) opens as a table:
+    each other column is listed (tick it) and plotted in the Kinetics tab against minutes, next to the series from
+    spectra; wavelength columns (lambda_maximo_nm) go on a right-hand nm axis. A CSV whose first column is wavelength
+    opens as spectra, one per column.
   Export: Ctrl+E = CSV of what the open tab shows (the ticked spectra after the display options, or the kinetics
     table); File menu: peaks table, kinetics table. Ctrl+S = figure (PNG 300 dpi / SVG / PDF, light theme).
 

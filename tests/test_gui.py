@@ -28,7 +28,7 @@ def test_open_draw_kinetics_export(app, dsw_file, tmp_path, monkeypatch):
 
     w.k_wls.setText('450'); w.tabs.setCurrentIndex(1); w.redraw_now()
     assert w.kin_table.rowCount() == 4                        # the pair has no time in its name: listed, not plotted
-    assert w.kin_table.item(0, 3).text() == '0.00' and w.kin_table.item(1, 3).text() == '10.00'
+    assert w.kin_table.item(0, 4).text() == '0.00' and w.kin_table.item(1, 4).text() == '10.00'
 
     out = tmp_path / 'k.csv'
     monkeypatch.setattr(w, '_ask_save', lambda *a: str(out))
@@ -43,4 +43,20 @@ def test_open_draw_kinetics_export(app, dsw_file, tmp_path, monkeypatch):
     w.tree.setCurrentItem(w.tree.topLevelItem(2))
     w.close_selected(); w.redraw_now()
     assert len(w.all_traces()) == 2
+    w.close()
+
+
+def test_kinetics_table_file(app, tmp_path):
+    import uv_viewer
+    p = tmp_path / 'cinetica_absorbancia_maxima.csv'
+    p.write_text('tempo_min,abs_maxima,lambda_maximo_nm\n0.0,0.90,442.0\n10.0,0.87,444.0\n20.0,0.83,446.0\n')
+    w = uv_viewer.MainWindow([str(p)])
+    w.redraw_now()
+    assert w.tabs.currentIndex() == 1                         # a table opens on the Kinetics tab
+    assert [c.name for c in w.table_columns()] == ['abs_maxima', 'lambda_maximo_nm']
+    assert w.kin_plot.ax2 is not None                         # the nm column on its own axis
+    assert w.kin_table.rowCount() == 6 and w.kin_table.item(1, 4).text() == '10.00'
+    assert w.all_traces() == []
+    w.tree.setCurrentItem(w.tree.topLevelItem(0).child(1))
+    assert 'nm axis' in w.details.toPlainText()
     w.close()

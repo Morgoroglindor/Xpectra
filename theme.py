@@ -18,27 +18,29 @@ import tempfile
 # Surfaces: window = the page behind everything, card = the panels on it (and the plot background, so plots sit on their
 # card seamlessly), base = fields and tables, alt = secondary panels (control bars), button = push buttons.
 # light / midlight / mid / dark / shadow: the bevel shades Fusion still uses for a few frames.
-# accent_fg: the accent as text / marks on the page; grad: the %B curve; btn_off: a disabled coloured button;
+# accent_fg: the accent as text / marks on the page; accent2: the second colour (green) for structure - the card
+# heading bars, the selected tab's underline, sliders; grad: a green curve; btn_off: a disabled coloured button;
 # sel: selected rows / menu items; header: table headers; zebra: every other table row.
-LIGHT = dict(name='light', window='#F2F1F5', card='#FFFFFF', base='#FFFFFF', alt='#F7F6F9', text='#1F2024',
-             button='#FFFFFF', hover='#EFEDF3', pressed='#E3E0E9', border='#CFCAD6', muted='#6B6F78', rule='#E3DFE8',
-             err='#B3261E', ok='#2E7D32', groove='#DCD8E1', tip='#FFFFFF', disabled='#A3A3AB',
-             light='#FFFFFF', midlight='#F3F1F5', mid='#B9B5C0', dark='#9E9AA6', shadow='#6E6A75',
-             header='#F5F3F8', zebra='#FAF9FC', sel='#F5E6ED', scroll='#CBC6D2', scroll_hover='#A9A3B3',
-             fig_bg='white', fig_fg='black', fig_grid='0.88', ink='#222222', link='#8C2155',
-             accent_fg='#8C2155', grad='#2E7D32', btn_off='#DAD6E0', btn_off_text='#F7F6F9')
-DARK = dict(name='dark', window='#131417', card='#1B1C21', base='#111215', alt='#202127', text='#E6E6EA',
-            button='#272930', hover='#31333B', pressed='#3B3E48', border='#3B3E48', muted='#A0A6B1', rule='#2D2F37',
-            err='#FF8A80', ok='#81C784', groove='#3B3E49', tip='#272930', disabled='#6E727C',
-            light='#3D404B', midlight='#34363F', mid='#24262D', dark='#0B0B0D', shadow='#000000',
-            header='#202127', zebra='#17181C', sel='#432636', scroll='#3B3E48', scroll_hover='#4E525E',
-            fig_bg='#1B1C21', fig_fg='#E6E6EA', fig_grid='0.25', ink='#F2F2F4', link='#E58FB5',
-            accent_fg='#E58FB5', grad='#66BB6A', btn_off='#31333B', btn_off_text='#6E727C')
+# The accent (blue, current_accent) marks what can be clicked: check boxes, focus, primary buttons, selections.
+LIGHT = dict(name='light', window='#F1F4F6', card='#FFFFFF', base='#FFFFFF', alt='#F6F8F9', text='#1C2226',
+             button='#FFFFFF', hover='#E9EEF2', pressed='#DCE4EA', border='#C7D0D8', muted='#66707A', rule='#DDE3E8',
+             err='#B3261E', ok='#2E7D32', groove='#D5DDE3', tip='#FFFFFF', disabled='#A0A8AF',
+             light='#FFFFFF', midlight='#EFF3F5', mid='#B2BCC4', dark='#97A3AD', shadow='#68737C',
+             header='#F3F6F8', zebra='#F8FAFB', sel='#E2EEF8', scroll='#C3CDD5', scroll_hover='#9FADB8',
+             fig_bg='white', fig_fg='black', fig_grid='0.88', ink='#222222', link='#1B6CA8',
+             accent_fg='#1B6CA8', accent2='#2E8B57', grad='#2E7D32', btn_off='#D3DBE1', btn_off_text='#F6F8F9')
+DARK = dict(name='dark', window='#121518', card='#1A1E22', base='#101316', alt='#1F2429', text='#E4E8EB',
+            button='#262C32', hover='#2F363D', pressed='#39414A', border='#39414A', muted='#9DA7B0', rule='#2B3238',
+            err='#FF8A80', ok='#81C784', groove='#38414A', tip='#262C32', disabled='#6B747C',
+            light='#3B444D', midlight='#323A42', mid='#22282E', dark='#0A0C0E', shadow='#000000',
+            header='#1F2429', zebra='#161A1E', sel='#1C3346', scroll='#39414A', scroll_hover='#4C5660',
+            fig_bg='#1A1E22', fig_fg='#E4E8EB', fig_grid='0.25', ink='#F2F2F4', link='#7FB8E6',
+            accent_fg='#7FB8E6', accent2='#5CC28A', grad='#66BB6A', btn_off='#2F363D', btn_off_text='#6B747C')
 
 T = dict(LIGHT)
 listeners = []                                             # callables run after a theme change
 _windows = []                                              # top-level windows that carry the stylesheet (weak refs)
-current_accent = '#8C2155'                                 # the viewer's accent colour (Display tab), used by the stylesheet
+current_accent = '#1B6CA8'                                 # the accent colour (blue), used by the stylesheet
 
 
 def set(name):
@@ -230,7 +232,7 @@ QTabBar {{ qproperty-drawBase: 0; }}
 QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent;
               padding: 6px 11px 5px 11px; margin-right: 1px; }}
 QTabBar::tab:hover {{ color: {text}; background: {hover}; border-top-left-radius: 4px; border-top-right-radius: 4px; }}
-QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {a}; background: transparent; }}
+QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {accent2}; background: transparent; }}
 QTabBar::tab:disabled {{ color: {disabled}; }}
 QTabBar QToolButton {{ background: {card}; border: 1px solid {rule}; border-radius: 3px; }}
 
@@ -284,7 +286,7 @@ QScrollArea#pdaScroll {{ background: {base}; border: 1px solid {rule}; border-ra
 QWidget#pdaScrollInner {{ background: {base}; }}
 QPlainTextEdit#pdaOutput {{ color: {err}; }}
 QLabel#pdaH {{ font-size: 10.5pt; font-weight: 600; color: {text}; border: 0px solid transparent;
-              border-left: 3px solid {a}; padding: 1px 0 1px 8px; }}
+              border-left: 3px solid {accent2}; padding: 1px 0 1px 8px; }}
 QPushButton[pdaPrimary="true"] {{ background: {a}; color: white; border: 1px solid {a}; }}
 QPushButton[pdaPrimary="true"]:hover {{ background: {a_hover}; border-color: {a_hover}; }}
 QPushButton[pdaPrimary="true"]:pressed {{ background: {a_dark}; border-color: {a_dark}; }}
@@ -292,14 +294,14 @@ QPushButton[pdaPrimary="true"]:disabled {{ background: {btn_off}; border-color: 
 QPushButton[pdaStep="true"] {{ padding: 0px; font-size: 14pt; }}
 QSlider {{ min-height: 20px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {a}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {accent2}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {a}; width: 12px; height: 12px; margin: -6px 0; border-radius: 8px;
               border: 2px solid {card}; }}
 QSlider::handle:horizontal:hover {{ background: {a_hover}; }}
 QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {disabled}; }}
 QSlider:vertical {{ min-width: 20px; }}
 QSlider::groove:vertical {{ width: 4px; background: {groove}; border-radius: 2px; }}
-QSlider::add-page:vertical {{ background: {a}; border-radius: 2px; }}
+QSlider::add-page:vertical {{ background: {accent2}; border-radius: 2px; }}
 QSlider::handle:vertical {{ background: {a}; width: 12px; height: 12px; margin: 0 -6px; border-radius: 8px;
               border: 2px solid {card}; }}
 QSlider::handle:vertical:hover {{ background: {a_hover}; }}
@@ -309,7 +311,7 @@ QSplitter::handle:hover {{ background: {a}; }}
 QSplitter::handle:horizontal {{ width: 5px; }}
 QSplitter::handle:vertical {{ height: 5px; }}
 QProgressBar {{ background: {base}; border: 1px solid {rule}; border-radius: 4px; text-align: center; color: {text}; }}
-QProgressBar::chunk {{ background: {a}; border-radius: 3px; }}
+QProgressBar::chunk {{ background: {accent2}; border-radius: 3px; }}
 QScrollArea {{ background: transparent; border: none; }}
 """.format(**t)
 

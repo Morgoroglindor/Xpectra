@@ -3,7 +3,7 @@
 #define AppName "UV viewer"
 ; the version comes from version.py (BUILD_INSTALLER.bat passes /DAppVersion=...); this is only the fallback
 #ifndef AppVersion
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #endif
 #define AppExe "UVViewer.exe"
 

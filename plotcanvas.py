@@ -22,6 +22,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.setParent(parent)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
         self.ax = self.fig.add_subplot(111)
+        self.ax2 = None                                     # a right-hand axis (twinx) the owner may add; styled too
         self.view = None                                    # (xlim, ylim) the user zoomed to, or None = automatic
         self.on_click = None                                # callables set by the owner
         self.on_hover = None
@@ -46,6 +47,11 @@ class PlotCanvas(FigureCanvasQTAgg):
         ax.xaxis.label.set_color(T['fig_fg']); ax.yaxis.label.set_color(T['fig_fg']); ax.title.set_color(T['fig_fg'])
         ax.grid(True, color=T['fig_grid'], lw=0.6)
         ax.set_axisbelow(True)
+        if self.ax2 is not None:
+            for s in self.ax2.spines.values():
+                s.set_color(T['fig_fg'])
+            self.ax2.tick_params(colors=T['fig_fg'], which='both')
+            self.ax2.yaxis.label.set_color(T['fig_fg'])
         leg = ax.get_legend()
         if leg is not None:
             leg.get_frame().set_facecolor(T['fig_bg']); leg.get_frame().set_edgecolor(T['fig_grid'])
@@ -63,17 +69,27 @@ class PlotCanvas(FigureCanvasQTAgg):
             self.on_reset()
 
     # -------------------------------------------------------------------------------------------- mouse
-    def _down(self, e):
+    def _in(self, e):
+        """The event over the plot, in the main axis' data units (also over the right-hand axis, which lies on top)."""
+        if e.inaxes is None or e.inaxes not in (self.ax, self.ax2):
+            e.xdata = e.ydata = None
+            return False
         if e.inaxes is not self.ax:
+            e.xdata, e.ydata = self.ax.transData.inverted().transform((e.x, e.y))
+        return True
+
+    def _down(self, e):
+        if not self._in(e):
             return
         if e.dblclick:
             self.reset_view(); return
         self._press = (e.button, e.x, e.y, e.xdata, e.ydata, self.ax.get_xlim(), self.ax.get_ylim())
 
     def _move(self, e):
+        inside = self._in(e)
         if self.on_hover:
-            self.on_hover(e.xdata if e.inaxes is self.ax else None, e.ydata if e.inaxes is self.ax else None)
-        if not self._press or e.inaxes is not self.ax:
+            self.on_hover(e.xdata, e.ydata)
+        if not self._press or not inside:
             return
         btn, px, py, x0, y0, xl, yl = self._press
         if btn == 1 and (abs(e.x - px) > DRAG_PX or abs(e.y - py) > DRAG_PX):
@@ -108,7 +124,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             self.on_click(x0)
 
     def _wheel(self, e):
-        if e.inaxes is not self.ax:
+        if not self._in(e):
             return
         f = 0.8 if e.button == 'up' else 1.25
         ctrl = 'control' in (e.key or '') or 'ctrl' in (e.key or '')

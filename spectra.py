@@ -25,7 +25,7 @@ class Options:
     normalize: bool = False                                 # divide by the maximum inside [norm_lo, norm_hi]
     norm_lo: float = 250.0
     norm_hi: float = 800.0
-    mask_over: bool = True                                  # leave out the region below the solvent cutoff, see cutoff()
+    mask_over: bool = True                                  # leave out unusable regions: cutoff() / scatter_regions()
 
 
 OVER_RANGE = 9.9                                            # the Cary writes 10.0 where no light gets through
@@ -33,6 +33,7 @@ ROUGH = 0.05                                                # point-to-point jit
 REACH = 40.0                                                # nm above the last over-range point searched for noise
 LOW_END = 100.0                                             # nm from the short end searched for noise without over range
 MIN_ROUGH = 3                                               # jittery points it takes there
+SATURATED = 999.5                                           # Cary Eclipse readings stop at 1000 a.u.
 MIN_PROMINENCE = 0.005                                      # Abs: smaller bumps are never peaks (flat blanks)
 
 
@@ -54,13 +55,61 @@ def cutoff(x, y):
     return float(x[low].max()) if low.sum() >= MIN_ROUGH else None
 
 
+def scatter_regions(trace):
+    """[(lo, hi) nm] of a fluorescence scan taken by scattered light, not emission: the excitation light itself (an
+    emission scan starting just above Ex), +- the two slit widths together (20 nm when not stored), and its second order
+    at 2 x Ex, +- 1.5 times that (it is broader: on the Eclipse files its foot reaches ~25 nm out with 10 nm slits). For an excitation scan the same around Em and Em / 2. [] for absorbance or unknown scans."""
+    if getattr(trace, 'kind', 'absorbance') != 'fluorescence':
+        return []
+    ex_slit, em_slit = trace.slits
+    w = (ex_slit or 10) + (em_slit or 10)
+    mode = trace.scan_mode.lower()
+    if mode.startswith('ex') and trace.emission:
+        em = trace.emission
+        return [(em - w, em + w), (em / 2 - 1.5 * w, em / 2 + 1.5 * w)]
+    if trace.excitation:
+        ex = trace.excitation
+        return [(ex - w, ex + w), (2 * ex - 1.5 * w, 2 * ex + 1.5 * w)]
+    return []
+
+
+def _scatter_tail(x, y, region, away):
+    """The rest of the scattered-excitation tail past `region` (lo, hi): the points beyond it, moving away from the
+    excitation (away=+1: to longer wavelengths), while the signal (5-point mean) keeps falling - an emission band rises
+    out of the tail - up to two more region widths. x ascending."""
+    lo, hi = region
+    w = (hi - lo) / 2
+    sm = np.convolve(np.pad(y, 2, mode='edge'), np.ones(5) / 5, mode='valid')     # no dip at the ends
+    idx = np.flatnonzero((x > hi) & (x <= hi + 2 * w)) if away > 0 else np.flatnonzero((x < lo) & (x >= lo - 2 * w))[::-1]
+    m = np.zeros(len(x), bool)
+    for a, b in zip(idx, idx[1:]):
+        if not sm[b] < sm[a]:
+            break
+        m[a] = True
+    return m
+
+
+def masked(trace, x, y):
+    """Boolean mask of the points left out: below the solvent cutoff (absorbance); in a scatter region or saturated
+    (fluorescence)."""
+    if getattr(trace, 'kind', 'absorbance') == 'fluorescence':
+        m = y >= SATURATED                                  # the detector at its ceiling: the top is not measured
+        regions = scatter_regions(trace)
+        for lo, hi in regions:
+            m |= (x >= lo) & (x <= hi)
+        if regions:
+            m |= _scatter_tail(x, y, regions[0], away=-1 if trace.scan_mode.lower().startswith('ex') else 1)
+        return m
+    cut = cutoff(x, y)
+    return x <= cut if cut is not None else np.zeros(len(x), bool)
+
+
 def processed(trace, opts):
-    """(x ascending, y) after the display options; with opts.mask_over the points below cutoff() are NaN."""
+    """(x ascending, y) after the display options; with opts.mask_over the masked() points are NaN."""
     x, y = trace.sorted()
     y = y.copy()
-    cut = cutoff(x, y) if opts.mask_over else None
-    if cut is not None:
-        y[x <= cut] = np.nan
+    if opts.mask_over:
+        y[masked(trace, x, y)] = np.nan
     ok = np.isfinite(y)
     if opts.smooth and opts.smooth >= 5 and ok.sum() > opts.smooth:
         w = opts.smooth | 1                                 # odd window
@@ -102,15 +151,18 @@ def find_peaks(x, y, rel_prominence=5.0, lo=None, hi=None, max_peaks=8):
     if hi is not None:
         m &= x <= hi
     m &= np.isfinite(y)
-    xs, ys = x[m], y[m]
-    if len(xs) < 3:
+    if m.sum() < 3:
         return []
-    span = float(np.nanmax(ys) - np.nanmin(ys))
+    span = float(np.max(y[m]) - np.min(y[m]))
     if not span > 0:
         return []
-    idx, _ = signal.find_peaks(ys, prominence=max(span * rel_prominence / 100, MIN_PROMINENCE))
-    out = sorted(((float(xs[i]), float(ys[i])) for i in idx), key=lambda p: -p[1])[:max_peaks]
-    return out
+    found = []
+    edges = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
+    for a, b in zip(edges[::2], edges[1::2]):               # each unmasked stretch on its own: a mask edge is no peak
+        if b - a >= 3:
+            idx, _ = signal.find_peaks(y[a:b], prominence=max(span * rel_prominence / 100, MIN_PROMINENCE))
+            found += [(float(x[a + i]), float(y[a + i])) for i in idx]
+    return sorted(found, key=lambda p: -p[1])[:max_peaks]
 
 
 def lambda_max(x, y, lo=None, hi=None):

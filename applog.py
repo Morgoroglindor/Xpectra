@@ -1,9 +1,9 @@
 """
-applog.py - log file and crash handler for the UV-vis viewer.
+applog.py - log file and crash handler for the Spectra viewer.
 
     applog.setup()          # once, at start-up
 
-Messages go to %APPDATA%\\UVViewer\\uvviewer.log (rotated at 1 MB, 3 old files kept). An exception nobody caught is written
+Messages go to %APPDATA%\\SpectraViewer\\spectraviewer.log (rotated at 1 MB, 3 old files kept). An exception nobody caught is written
 there with its traceback and shown in a dialog, instead of vanishing (the installed .exe has no console).
 """
 import logging
@@ -15,9 +15,9 @@ import traceback
 
 from version import __version__
 
-LOG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'UVViewer')
-LOG_FILE = os.path.join(LOG_DIR, 'uvviewer.log')
-log = logging.getLogger('uvviewer')
+LOG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'SpectraViewer')
+LOG_FILE = os.path.join(LOG_DIR, 'spectraviewer.log')
+log = logging.getLogger('spectraviewer')
 _showing = False
 
 
@@ -38,7 +38,7 @@ def setup(level=logging.INFO):
     log._lcv_setup = True
     sys.excepthook = _excepthook
     threading.excepthook = lambda a: _excepthook(a.exc_type, a.exc_value, a.exc_traceback)
-    log.info('UV viewer %s, Python %s', __version__, sys.version.split()[0])
+    log.info('Spectra viewer %s, Python %s', __version__, sys.version.split()[0])
 
 
 def _excepthook(etype, value, tb):
@@ -52,7 +52,7 @@ def _excepthook(etype, value, tb):
             return
         _showing = True                                     # one dialog at a time, even if the error repeats
         try:
-            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Critical, 'UV viewer',
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Critical, 'Spectra viewer',
                                         f'An unexpected error occurred:\n\n{etype.__name__}: {value}\n\n'
                                         f'The details are in\n{LOG_FILE}')
             box.setDetailedText(''.join(traceback.format_exception(etype, value, tb)))

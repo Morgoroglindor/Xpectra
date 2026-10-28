@@ -148,3 +148,14 @@ def test_plain_tables(tmp_path):
     bad.write_text('nome,valor\n1,2\n3,4\n')
     with pytest.raises(ValueError):
         cary_reader.read(str(bad))
+
+
+def test_fluorescence_scan(fbsw_file):
+    t = cary_reader.read(fbsw_file()).traces[0]
+    assert t.kind == 'fluorescence' and t.y_label == 'Intensity (a.u.)' and t.excitation == 445
+    assert t.describe == 'Fluor. emission, Ex 445 nm' and t.slits == (10, 10)
+    assert spectra.scatter_regions(t) == [(425, 465), (860, 920)]
+    x, y = spectra.processed(t, spectra.Options())
+    assert spectra.lambda_max(x, y, 250, 900)[0] == pytest.approx(570, abs=1)   # not the scatter at 475 or 888
+    rx, ry = spectra.processed(t, spectra.Options(mask_over=False))
+    assert spectra.lambda_max(rx, ry, 250, 900)[0] < 480

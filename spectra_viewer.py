@@ -1,7 +1,8 @@
 """
-uv_viewer.py - UV-vis viewer for Varian / Agilent Cary WinUV scans (.DSW, .BSW and their CSV export).
+spectra_viewer.py - Spectra viewer: UV-vis (Cary 50 etc.: .DSW, .BSW) and fluorescence (Cary Eclipse: .FBSW, .FDSW)
+scans, the CSV the instruments export, and kinetics tables.
 
-    python uv_viewer.py [file.DSW | folder ...]
+    python spectra_viewer.py [file.DSW | file.FBSW | folder ...]
 
 Left: the open files and the spectra inside them (tick to show, double-click the colour to change it) and the details
 stored with the selected spectrum. Right: the Spectra tab (overlay or stack, lambda cursor, peaks) and the Kinetics tab
@@ -22,11 +23,14 @@ import theme
 from plotcanvas import PlotCanvas
 from version import __version__
 
-APP_NAME = 'UV viewer'
-FILTER = 'Cary UV-vis files and CSV tables (*.dsw *.DSW *.bsw *.BSW *.csv *.CSV);;All files (*)'
+APP_NAME = 'Spectra viewer'
+FILTER = ('Cary UV-vis and fluorescence files, CSV tables (*.dsw *.DSW *.bsw *.BSW *.fbsw *.FBSW *.fdsw *.FDSW '
+          '*.csv *.CSV);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
+PEAK_HEADER = ['Spectrum', 'Type', 'λmax (nm)', 'Value at λmax', 'Value at cursor', 'Peaks (nm)']
+KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'))
 MAX_PEAK_LABELS = 6                                         # label the peaks of at most this many spectra
 ROLE_TRACE = QtCore.Qt.ItemDataRole.UserRole
 
@@ -243,41 +247,52 @@ class MainWindow(QtWidgets.QMainWindow):
         bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
         bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         g = QtWidgets.QGridLayout(bar); g.setContentsMargins(8, 6, 8, 6); g.setHorizontalSpacing(8)
-        self.mode = QtWidgets.QComboBox(); self.mode.addItems(['Overlay', 'Stack'])
-        self.mode.setToolTip('Overlay: all spectra on one scale. Stack: each one shifted up by the offset.')
-        self.offset = spin(0, 100, 0.1, 0.05, 3); self.offset.setToolTip('Stack offset (absorbance units)')
+        self.mode = QtWidgets.QComboBox(); self.mode.addItems(['Overlay', 'Normalize', 'Stack'])
+        self.mode.setToolTip('Overlay: every spectrum on its own scale.\n'
+                             'Normalize: each divided by its maximum in the normalise range.\n'
+                             'Stack: each on its own level above the one before (as in LC viewer).')
+        self.offset = spin(0.05, 5, 1.1, 0.1, 2, ' ×', 72)
+        self.offset.setToolTip('Stack spacing, in heights of the tallest spectrum of its panel (1.1 = no overlap;\n'
+                               'smaller values make a waterfall)')
+        self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot'])
+        self.layout_mode.setToolTip('When UV-vis and fluorescence spectra are both ticked:\n'
+                                    'Panels: absorbance above, fluorescence below, on one wavelength axis.\n'
+                                    'One plot: together, fluorescence on a right-hand axis (Normalize: one scale).')
         self.smooth = QtWidgets.QSpinBox(); self.smooth.setRange(0, 101); self.smooth.setSingleStep(2)
         self.smooth.setSpecialValueText('off'); self.smooth.setSuffix(' pts'); self.smooth.setFixedWidth(78)
         self.smooth.setToolTip('Savitzky-Golay smoothing window (points; 5 or more, off = raw data)')
         self.zero_on = QtWidgets.QCheckBox('Zero at'); self.zero_wl = spin(100, 3300, 800, 1, 1, ' nm', 92)
-        self.zero_on.setToolTip('Subtract each spectrum\'s absorbance at this wavelength (removes a flat offset)')
-        self.norm_on = QtWidgets.QCheckBox('Normalise in')
-        self.norm_on.setToolTip('Divide each spectrum by its maximum inside this range')
-        self.norm_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.norm_hi = spin(100, 3300, 800, 5, 0, ' nm', 88)
+        self.zero_on.setToolTip('Subtract each spectrum\'s value at this wavelength (removes a flat offset)')
+        self.norm_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.norm_hi = spin(100, 3300, 900, 5, 0, ' nm', 88)
+        self.norm_lo.setToolTip('Normalize mode: each spectrum is divided by its maximum inside this range')
         self.peaks_on = QtWidgets.QCheckBox('Peaks'); self.peaks_on.setChecked(True)
         self.peaks_on.setToolTip('Mark the peaks (and list them in the table) inside the search range')
         self.prom_pct = spin(0.5, 100, 5, 1, 1, ' %', 72)
         self.prom_pct.setToolTip("A peak must stand out by this share of the spectrum's height in the search range")
-        self.peak_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.peak_hi = spin(100, 3300, 800, 5, 0, ' nm', 88)
+        self.peak_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.peak_hi = spin(100, 3300, 900, 5, 0, ' nm', 88)
         self.peak_lo.setToolTip('Peak search range (also for λmax): below ~250 nm the solvent usually takes over')
         self.legend_on = QtWidgets.QCheckBox('Legend'); self.legend_on.setChecked(True)
-        self.mask_over = QtWidgets.QCheckBox('Mask solvent cutoff'); self.mask_over.setChecked(True)
-        self.mask_over.setToolTip('Leave out the short-wavelength end where the solvent takes all the light: the instrument\n'
-                                  'reads 10 there, or jumps about. Drawn faintly; not used for λmax, peaks, kinetics,\n'
-                                  'the scale or the exported spectra.')
-        widgets = [[QtWidgets.QLabel('Display'), self.mode, QtWidgets.QLabel('offset'), self.offset,
-                    QtWidgets.QLabel('Smooth'), self.smooth, self.zero_on, self.zero_wl, self.legend_on, self.mask_over],
+        self.mask_over = QtWidgets.QCheckBox('Mask cutoff / scatter'); self.mask_over.setChecked(True)
+        self.mask_over.setToolTip('Leave out what is not the sample\'s spectrum, drawn faintly and not used for λmax,\n'
+                                  'peaks, kinetics, the scale or the exported spectra:\n'
+                                  'UV-vis: the solvent cutoff (the instrument reads 10 there, or jumps about);\n'
+                                  'fluorescence: scattered excitation light at Ex and 2 × Ex (± both slits),\n'
+                                  'and readings at the detector ceiling (1000 a.u.).')
+        widgets = [[QtWidgets.QLabel('Display'), self.mode, QtWidgets.QLabel('spacing'), self.offset,
+                    QtWidgets.QLabel('Layout'), self.layout_mode, QtWidgets.QLabel('Smooth'), self.smooth,
+                    self.zero_on, self.zero_wl, self.legend_on, self.mask_over],
                    [self.peaks_on, QtWidgets.QLabel('prominence'), self.prom_pct, QtWidgets.QLabel('in'), self.peak_lo,
-                    QtWidgets.QLabel('–'), self.peak_hi, self.norm_on, self.norm_lo, QtWidgets.QLabel('–'), self.norm_hi]]
+                    QtWidgets.QLabel('–'), self.peak_hi, QtWidgets.QLabel('Normalise in'), self.norm_lo,
+                    QtWidgets.QLabel('–'), self.norm_hi]]
         for r, ws in enumerate(widgets):
             for c, wdg in enumerate(ws):
                 g.addWidget(wdg, r, c)
-        g.setColumnStretch(len(widgets[1]), 1)
-        for wdg in (self.mode,):
+        g.setColumnStretch(len(widgets[0]), 1)
+        for wdg in (self.mode, self.layout_mode):
             wdg.currentIndexChanged.connect(lambda *_: self.redraw())
         for wdg in (self.offset, self.smooth, self.zero_wl, self.norm_lo, self.norm_hi, self.prom_pct, self.peak_lo, self.peak_hi):
             wdg.valueChanged.connect(lambda *_: self.redraw())
-        for wdg in (self.zero_on, self.norm_on, self.peaks_on, self.legend_on, self.mask_over):
+        for wdg in (self.zero_on, self.peaks_on, self.legend_on, self.mask_over):
             wdg.toggled.connect(lambda *_: self.redraw())
         v.addWidget(bar)
 
@@ -305,8 +320,8 @@ class MainWindow(QtWidgets.QMainWindow):
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
         crow.addStretch(1)
         tl.addLayout(crow)
-        self.peak_table = QtWidgets.QTableWidget(0, 5)
-        self.peak_table.setHorizontalHeaderLabels(['Spectrum', 'λmax (nm)', 'A at λmax', 'A at cursor', 'Peaks (nm)'])
+        self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
+        self.peak_table.setHorizontalHeaderLabels(PEAK_HEADER)
         self.peak_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.peak_table.horizontalHeader().setStretchLastSection(True)
         self.peak_table.verticalHeader().setVisible(False)
@@ -453,7 +468,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if isinstance(t, cary_reader.Column):
             return f'{t.name}   (vs {t.time_header or "time"})'
         c = t.collected
-        return f'{t.name}' + (f'   {c:%H:%M:%S}' if c else '')
+        extra = f'   · {t.describe.replace("Fluor. ", "")}' if t.kind == 'fluorescence' else ''
+        return f'{t.name}' + (f'   {c:%H:%M:%S}' if c else '') + extra
 
     def close_selected(self):
         items = [self._file_item(i) for i in self.tree.selectedItems()] or [self._file_item(self.tree.currentItem())]
@@ -610,14 +626,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.details.setPlainText('\n'.join(head + (f.rows if f else [])))
             return
         x = obj.x
-        head = [f'{obj.file_name}  ·  spectrum {obj.index + 1}: {obj.name}', obj.path,
+        head = [f'{obj.file_name}  ·  spectrum {obj.index + 1}: {obj.name}  ·  {obj.describe}', obj.path,
                 f'{len(x)} points, {np.nanmin(x):g} – {np.nanmax(x):g} ({obj.x_label}), y: {obj.y_label}', '']
         self.details.setPlainText('\n'.join(head + obj.lines))
 
     # ------------------------------------------------------------------------------------------ options
     def options(self):
         return spectra.Options(smooth=self.smooth.value(), zero_on=self.zero_on.isChecked(), zero_wl=self.zero_wl.value(),
-                               normalize=self.norm_on.isChecked(), norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
+                               normalize=self.mode.currentIndex() == 1, norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
                                mask_over=self.mask_over.isChecked())
 
     def kinetics_wavelengths(self):
@@ -686,60 +702,51 @@ class MainWindow(QtWidgets.QMainWindow):
             self.draw_kinetics(traces)
 
     def draw_spectra(self, traces, canvas=None):
+        """The ticked spectra: one panel per kind (UV-vis above, fluorescence below) on a shared wavelength axis, or
+        all on one plot (fluorescence on a right-hand axis unless normalised). Returns the peak-table rows."""
         c = canvas or self.spec_plot
-        ax = c.ax; ax.clear()
         opts = self.options()
-        stack = self.mode.currentIndex() == 1
-        rows = []
-        label_peaks = self.peaks_on.isChecked() and len(traces) <= MAX_PEAK_LABELS
-        placed = []                                         # labels drawn so far: overlapping ones are left out
-        masked_to = -np.inf
-        faint = []                                          # masked parts: drawn after the scale is set, so not part of it
-        yspan = max((float(np.ptp(t.y)) for t in traces), default=1.0) or 1.0
-        for i, t in enumerate(traces):
-            x, y = spectra.processed(t, opts)
-            off = i * self.offset.value() if stack else 0.0
-            col = self.colors.get(id(t), COLORS[0])
-            ax.plot(x, y + off, color=col, lw=1.3, label=t.label)
-            if opts.mask_over and not np.isfinite(y).all():  # the masked part, faint and not part of the scale
-                rx, ry = t.sorted()
-                cut = x[~np.isfinite(y)].max()
-                keep = (rx <= cut + 1.5) & (np.abs(ry) < spectra.OVER_RANGE)
-                faint.append((rx[keep], ry[keep] + off, col))
-                masked_to = max(masked_to, cut)
-            lo, hi = self.peak_lo.value(), self.peak_hi.value()
-            found = spectra.find_peaks(x, y, self.prom_pct.value(), min(lo, hi), max(lo, hi))
-            lm = found[0] if found else spectra.lambda_max(x, y, min(lo, hi), max(lo, hi))   # the highest band
-            pk = found if self.peaks_on.isChecked() else []
-            at = spectra.abs_at(x, y, self.cursor_wl, self.cursor_win.value()) if self.cursor_wl is not None else math.nan
-            rows.append((t, lm, at, pk))
-            if label_peaks:
-                for wl, a in pk[:4]:
-                    ax.plot([wl], [a + off], 'v', color=col, ms=6, mec='none')
-                    if not any(abs(wl - w2) < 12 and abs(a + off - a2) < 0.04 * yspan for w2, a2 in placed):
-                        placed.append((wl, a + off))
-                        ax.annotate(f'{wl:.0f}', (wl, a + off), xytext=(0, 7), textcoords='offset points',
-                                    ha='center', fontsize=8, color=col)
-        if faint:
-            ax.relim(); ax.autoscale_view()
-            (x0, x1), yl = ax.get_xlim(), ax.get_ylim()
-            for fx, fy, col in faint:
-                ax.plot(fx, fy, color=col, lw=0.7, alpha=0.3)
-            ax.set_xlim(min(x0, min(fx.min() for fx, _y, _c in faint if len(fx))), x1); ax.set_ylim(yl)
-        if np.isfinite(masked_to):
-            ax.axvspan(ax.get_xlim()[0], masked_to, color=theme.T['fig_grid'], alpha=0.25, lw=0, zorder=0)
-            ax.text(masked_to, 0.98, f' masked ≤ {masked_to:.0f} nm (solvent cutoff) ', transform=ax.get_xaxis_transform(), ha='right',
-                    va='top', fontsize=8, color=theme.T['muted'])
-        if self.cursor_wl is not None and traces:
-            ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
-        if traces:
-            ax.set_xlabel(traces[0].x_label)
-            ylab = traces[0].y_label + (' (normalised)' if opts.normalize else '') + (' + offset' if stack else '')
-            ax.set_ylabel(ylab)
-            if self.legend_on.isChecked() and len(traces) <= MAX_LEGEND:
-                ax.legend(fontsize=8, loc='best')
+        groups = [(k, name, [t for t in traces if t.kind == k]) for k, name in KINDS]
+        groups = [g for g in groups if g[2]]
+        if len(groups) > 1 and self.layout_mode.currentIndex() == 0:
+            axes = c.layout(len(groups))
+            where = [(ax, g) for ax, g in zip(axes, groups)]
         else:
-            ax.text(0.5, 0.5, 'Open Cary .DSW files (Ctrl+O), a folder (Ctrl+Shift+O),\nor drop them here',
+            ax = c.layout(1)[0]
+            where = [(ax if i == 0 or opts.normalize else c.twin(ax), g) for i, g in enumerate(groups)]
+        rows = []
+        lo, hi = sorted((self.peak_lo.value(), self.peak_hi.value()))
+        for ax, (kind, name, group) in where:
+            rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
+        order = {id(t): i for i, t in enumerate(traces)}     # list order (traces compare by value: use identity)
+        rows.sort(key=lambda r: order[id(r[0])])
+        panels = c.panels
+        if traces:
+            for ax in panels:
+                if self.cursor_wl is not None:
+                    ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
+            panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 else traces[0].x_label)
+            if len(panels) == 1 and len(groups) > 1:        # one plot: the axes say what they hold
+                if opts.normalize:
+                    panels[0].set_ylabel('Normalised (each to its maximum)')
+                else:
+                    panels[0].set_ylabel(f'{groups[0][2][0].y_label}  ({groups[0][1]}, left)')
+                    c.twins[panels[0]].set_ylabel(f'{groups[1][2][0].y_label}  ({groups[1][1]}, right)')
+            if len(panels) > 1:                             # say which panel is which, like LC viewer's cards
+                for ax, (kind, name, group) in where:
+                    if ax in panels:
+                        ax.text(0.005, 0.985, name, transform=ax.transAxes, ha='left', va='top', fontsize=9,
+                                fontweight='bold', color=theme.T['muted'])
+            for ax in panels:
+                hs, ls = ax.get_legend_handles_labels()
+                if ax in c.twins:
+                    h2, l2 = c.twins[ax].get_legend_handles_labels(); hs += h2; ls += l2
+                if self.legend_on.isChecked() and hs and len(hs) <= MAX_LEGEND:
+                    ax.legend(hs, ls, fontsize=8, loc='upper right')
+        else:
+            ax = panels[0]
+            ax.text(0.5, 0.5, 'Open Cary UV-vis (.DSW, .BSW) or fluorescence (.FBSW) files (Ctrl+O),\n'
+                    'a folder (Ctrl+Shift+O), or drop them here',
                     ha='center', va='center', transform=ax.transAxes, color=theme.T['muted'])
             ax.set_xticks([]); ax.set_yticks([])
         c.style()
@@ -749,21 +756,69 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_peak_table(rows)
         return rows
 
+    def _draw_group(self, ax, traces, opts, lo, hi, label_peaks):
+        """Spectra of one kind on one axis: overlaid, normalised or stacked; masked parts faint; peaks marked.
+        Returns their peak-table rows (trace, (lambda max, value), value at cursor, peaks)."""
+        mode = self.mode.currentIndex()                     # 0 overlay, 1 normalize, 2 stack
+        data = [(t, *spectra.processed(t, opts)) for t in traces]
+        tallest = max((float(np.nanmax(y) - np.nanmin(y)) for _t, _x, y in data if np.isfinite(y).any()), default=1.0)
+        step = self.offset.value() * (tallest or 1.0) if mode == 2 else 0.0
+        rows, placed, faint, spans = [], [], [], []
+        for i, (t, x, y) in enumerate(data):
+            off = i * step
+            col = self.colors.get(id(t), COLORS[0])
+            ax.plot(x, y + off, color=col, lw=1.3, label=t.label)
+            gone = ~np.isfinite(y)
+            if opts.mask_over and gone.any():               # the masked part, faint, on the same scale as the rest
+                full = spectra.processed(t, spectra.Options(**{**opts.__dict__, 'mask_over': False}))[1]
+                ok = np.isfinite(y) & np.isfinite(full)
+                a, b = np.polyfit(full[ok], y[ok], 1) if ok.sum() > 2 and np.ptp(full[ok]) > 0 else (1.0, 0.0)
+                show = gone | np.r_[gone[1:], False] | np.r_[False, gone[:-1]]    # with a point either side
+                fy = np.where(show, full * a + b, np.nan)
+                if t.kind == 'absorbance':
+                    fy[np.abs(t.sorted()[1]) >= spectra.OVER_RANGE] = np.nan
+                faint.append((x, fy + off, col))
+                spans += _runs(x, gone)
+            found = spectra.find_peaks(x, y, self.prom_pct.value(), lo, hi)
+            lm = found[0] if found else spectra.lambda_max(x, y, lo, hi)          # the highest band
+            pk = found if self.peaks_on.isChecked() else []
+            at = spectra.abs_at(x, y, self.cursor_wl, self.cursor_win.value()) if self.cursor_wl is not None else math.nan
+            rows.append((t, lm, at, pk))
+            if label_peaks:
+                for wl, a in pk[:4]:
+                    ax.plot([wl], [a + off], 'v', color=col, ms=6, mec='none')
+                    if not any(abs(wl - w2) < 12 and abs(a + off - a2) < 0.04 * (tallest or 1) for w2, a2 in placed):
+                        placed.append((wl, a + off))
+                        ax.annotate(f'{wl:.0f}', (wl, a + off), xytext=(0, 7), textcoords='offset points',
+                                    ha='center', fontsize=8, color=col)
+        if faint:                                           # drawn after the scale is set: not part of it
+            ax.relim(); ax.autoscale_view()
+            yl = ax.get_ylim()
+            for fx, fy, col in faint:
+                ax.plot(fx, fy, color=col, lw=0.7, alpha=0.3)
+            ax.set_ylim(yl)
+            for a, b in _merge(spans):
+                ax.axvspan(a, b, color=theme.T['fig_grid'], alpha=0.25, lw=0, zorder=0)
+        unit = traces[0].y_label if traces else ''
+        ax.set_ylabel(unit + {0: '', 1: ' (normalised)', 2: ' (stacked)'}[mode])
+        return rows
+
     def _fill_peak_table(self, rows):
         tb = self.peak_table
         tb.setRowCount(len(rows))
         for r, (t, (lwl, la), at, pk) in enumerate(rows):
-            vals = [t.label, f'{lwl:.1f}' if lwl == lwl else '', f'{la:.4f}' if la == la else '',
-                    f'{at:.4f}' if at == at else '', ', '.join(f'{w:.0f}' for w, _a in sorted(pk))]
+            dec = 1 if t.kind == 'fluorescence' else 4
+            vals = [t.label, t.describe, f'{lwl:.1f}' if lwl == lwl else '', f'{la:.{dec}f}' if la == la else '',
+                    f'{at:.{dec}f}' if at == at else '', ', '.join(f'{w:.0f}' for w, _a in sorted(pk))]
             for col, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(v)
                 if col == 0:
                     item.setIcon(swatch(self.colors.get(id(t), COLORS[0])))
-                else:
+                elif col > 1:
                     item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 tb.setItem(r, col, item)
-        hdr = f'A at cursor ({self.cursor_wl:.1f} nm)' if self.cursor_wl is not None else 'A at cursor'
-        tb.setHorizontalHeaderItem(3, QtWidgets.QTableWidgetItem(hdr))
+        hdr = f'Value at cursor ({self.cursor_wl:.1f} nm)' if self.cursor_wl is not None else 'Value at cursor'
+        tb.setHorizontalHeaderItem(4, QtWidgets.QTableWidgetItem(hdr))
         self._peak_rows = rows
 
     def kinetics_rows(self, traces):
@@ -772,14 +827,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def draw_kinetics(self, traces, canvas=None):
         c = canvas or self.kin_plot
-        ax = c.ax; ax.clear()
-        if c.ax2 is not None:
-            c.ax2.remove(); c.ax2 = None
+        ax = c.layout(1)[0]
         cols = self.table_columns()
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(traces) if wls else []
         timed = [r for r in rows if r[1] is not None]
-        ylab = (traces[0].y_label if traces else 'Abs') + (' / A₀' if self.k_norm.isChecked() else '')
+        units = list(dict.fromkeys(t.y_label for t in traces)) or ['Abs']
+        ylab = ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
         groups = list(dict.fromkeys(r[3] for r in timed))
         k = 0
         for name in groups:
@@ -799,9 +853,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.k_norm.isChecked() and not col.is_wavelength and len(y) and y[0] and y[0] == y[0]:
                 y = y / y[0]
             if col.is_wavelength:
-                if c.ax2 is None:
-                    c.ax2 = ax.twinx()
-                c.ax2.plot(col.x, y, marker='o', ls='--' if self.k_lines.isChecked() else 'none', mfc='none', ms=4,
+                c.twin(ax).plot(col.x, y, marker='o', ls='--' if self.k_lines.isChecked() else 'none', mfc='none', ms=4,
                            lw=1.0, color=self.colors.get(id(col), COLORS[0]),
                            label=self.column_name(col, cols))  # dashed: the nm axis
             else:
@@ -910,10 +962,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage('Nothing to export: tick some spectra', 5000); return
         path = self._ask_save('Export the peaks table', self._default_name('peaks.csv'), 'CSV (*.csv)')
         if path:
-            cur = f'A at {self.cursor_wl:.1f} nm' if self.cursor_wl is not None else 'A at cursor'
-            out = [(t.file_name, t.name, lwl, la, at, '; '.join(f'{w:.1f}' for w, _a in sorted(pk)))
+            cur = f'Value at {self.cursor_wl:.1f} nm' if self.cursor_wl is not None else 'Value at cursor'
+            out = [(t.file_name, t.name, t.describe, t.y_label, lwl, la, at, '; '.join(f'{w:.1f}' for w, _a in sorted(pk)))
                    for t, (lwl, la), at, pk in rows]
-            spectra.write_table_csv(path, ['File', 'Spectrum', 'lambda max (nm)', 'A at lambda max', cur, 'Peaks (nm)'], out)
+            spectra.write_table_csv(path, ['File', 'Spectrum', 'Type', 'Unit', 'lambda max (nm)', 'Value at lambda max',
+                                           cur, 'Peaks (nm)'], out)
             self.statusBar().showMessage(f'Saved the peaks table to {path}', 8000)
 
     def export_kinetics(self):
@@ -971,7 +1024,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.recent_menu.addSeparator()
             self.recent_menu.addAction('Clear the list').triggered.connect(lambda: theme.settings().remove('recent'))
 
-    SETTINGS = ('mode', 'offset', 'smooth', 'zero_on', 'zero_wl', 'norm_on', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct',
+    SETTINGS = ('mode', 'offset', 'layout_mode', 'smooth', 'zero_on', 'zero_wl', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct',
                 'peak_lo', 'peak_hi', 'legend_on', 'k_wls', 'k_win', 'k_source', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over')
 
     def _load_settings(self):
@@ -1018,8 +1071,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.open_paths(paths)
 
 
-HELP = f"""<b>{APP_NAME} {__version__}</b> - Varian / Agilent Cary WinUV scans (.DSW, baselines .BSW, and the CSV the
-instrument exports).<br><br>
+HELP = f"""<b>{APP_NAME} {__version__}</b> - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW), fluorescence
+(Cary Eclipse: .FBSW, .FDSW), the CSV the instruments export, and kinetics tables (CSV: time, values).<br><br>
 <b>Open</b>: Ctrl+O (files), Ctrl+Shift+O (every .DSW of a folder), File &gt; Open recent, or drop files / folders on the
 window. Ctrl+PgUp / Ctrl+PgDn replace the selected file by the previous / next one of its folder.<br><br>
 <b>List</b>: tick the spectra to show; a file with several scans lists each one. Double-click the colour to change it.
@@ -1028,9 +1081,11 @@ The cell blanks of multi-cell scans (Cell1 Blank, …) are hidden unless you unt
 double-click or F shows everything. Click to place the λ cursor (Ctrl+Left / Right move it); the table gives each
 spectrum's λmax (its highest band in the search range; the highest point when it has no band), its peaks and
 the absorbance at the cursor.<br><br>
-<b>Display</b>: overlay or stack, Savitzky-Golay smoothing, zero at a wavelength (removes a flat offset), normalise to
-the maximum of a range. Mask solvent cutoff leaves out the short-wavelength end where the solvent takes all
-the light (the instrument reads 10 there, or jumps about).<br><br>
+<b>Display</b> (as in LC viewer): Overlay, Normalize (each to its maximum in a range) or Stack (each on its own level;
+spacing in heights of the tallest). UV-vis and fluorescence together: Layout Panels (absorbance above, fluorescence
+below, one wavelength axis; x zoom moves both) or One plot (fluorescence on a right-hand axis, or one scale when
+normalised). Savitzky-Golay smoothing, zero at a wavelength. Mask cutoff / scatter leaves out the UV-vis solvent cutoff (the instrument reads 10 there,
+or jumps about) and, in fluorescence, scattered excitation light at Ex and 2 × Ex and readings at the detector ceiling.<br><br>
 <b>Kinetics</b> (Ctrl+K): absorbance at one or more wavelengths against time over the ticked spectra, and the
 columns of kinetics tables you open (a CSV whose first column is time: tempo_min, time (h)…; wavelength columns such as
 lambda_maximo_nm go on a right-hand nm axis). The time comes
@@ -1042,11 +1097,13 @@ Log file: {applog.LOG_FILE}"""
 
 
 def folder_files(d):
-    """The scans of a folder in natural name order: the .DSW / .BSW files, or the .csv exports when there are none
-    (the instrument writes a .csv next to each scan: opening both would show every spectrum twice)."""
+    """The scans of a folder in natural name order: the Cary files (.DSW, .BSW, .FBSW, .FDSW) and the .csv files that
+    are not just the export of one of them (same name)."""
     names = os.listdir(d)
-    pick = [n for n in names if n.lower().endswith(('.dsw', '.bsw'))] or [n for n in names if n.lower().endswith('.csv')]
-    return [os.path.join(d, n) for n in sorted(pick, key=natural_key)]
+    binary = [n for n in names if n.lower().endswith(cary_reader.BINARY)]
+    stems = {os.path.splitext(n)[0].lower() for n in binary}
+    csvs = [n for n in names if n.lower().endswith('.csv') and os.path.splitext(n)[0].lower() not in stems]
+    return [os.path.join(d, n) for n in sorted(binary + csvs, key=natural_key)]
 
 
 def recent_files():
@@ -1060,6 +1117,30 @@ def add_recent(path):
     path = os.path.abspath(path)
     lst = [p for p in recent_files() if os.path.normcase(p) != os.path.normcase(path)]
     theme.settings().setValue('recent', [path] + lst[:7])
+
+
+def _runs(x, m):
+    """(x first, x last) of each run of True in m."""
+    out, start = [], None
+    for i, v in enumerate(m):
+        if v and start is None:
+            start = i
+        if start is not None and (not v or i == len(m) - 1):
+            end = i if v else i - 1
+            out.append((float(x[start]), float(x[end])))
+            start = None
+    return out
+
+
+def _merge(spans):
+    """Overlapping (lo, hi) intervals joined."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
 
 
 def main(argv=None):

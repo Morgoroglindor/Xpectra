@@ -1,6 +1,7 @@
 """
-cary_reader.py - reads Varian / Agilent Cary WinUV scan files (.DSW data, .BSW baseline), the instrument's CSV export,
-and plain CSV tables: spectra (first column wavelength) or kinetics (first column time, e.g. tempo_min,abs_maxima,...).
+cary_reader.py - reads Varian / Agilent Cary scan files - UV-vis (Cary 50 etc.: .DSW data, .BSW baseline) and
+fluorescence (Cary Eclipse: .FBSW, .FDSW) -, the instruments' CSV export, and plain CSV tables: spectra (first column
+wavelength) or kinetics (first column time, e.g. tempo_min,abs_maxima,...).
 
     f = cary_reader.read('sample.DSW')      # CaryFile: f.traces is a list of Trace
     t = f.traces[0]; t.name, t.x, t.y, t.info['Instrument'], t.collected
@@ -14,6 +15,8 @@ scans, which it matched to the last digit):
     (800 -> 200 nm); right after the run: an int32 length + the trace name ("sample1"), then int32-length-prefixed text
     lines (collection time, operator, software, parameter list, method log). The next trace's header follows.
 The headers between are not decoded: the reader finds each run of points and checks that a name follows it.
+The Cary Eclipse writes the same container (its "Data mode: Fluorescence" text says what the trace is); checked against
+its CSV exports too. Trace.kind is 'absorbance' or 'fluorescence'.
 """
 import csv
 import datetime as _dt
@@ -24,7 +27,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-EXTENSIONS = ('.dsw', '.bsw', '.csv')                         # what the viewer offers to open
+EXTENSIONS = ('.dsw', '.bsw', '.fbsw', '.fdsw', '.csv')       # what the viewer offers to open
+BINARY = ('.dsw', '.bsw', '.fbsw', '.fdsw')
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank', re.I)
 MIN_POINTS = 10                                             # shorter float runs are header values, not a scan
@@ -52,13 +56,59 @@ class Trace:
         return bool(_BLANK.fullmatch(self.name.strip()))
 
     @property
+    def kind(self):
+        """'fluorescence' (Cary Eclipse: 'Data mode  Fluorescence') or 'absorbance'."""
+        return 'fluorescence' if self.info.get('Data mode', '').lower().startswith(('fluor', 'phosph', 'biolum', 'chemi')) \
+            or 'intensity' in self.info.get('Y Mode', '').lower() else 'absorbance'
+
+    @property
+    def scan_mode(self):
+        """'Emission', 'Excitation', 'Synchronous', ... for fluorescence; '' otherwise."""
+        return self.info.get('Scan mode', '') if self.kind == 'fluorescence' else ''
+
+    def _nm(self, key):
+        try:
+            return float(self.info.get(key, '').split()[0])
+        except (ValueError, IndexError):
+            return None
+
+    @property
+    def excitation(self):
+        """Excitation wavelength (nm) of an emission scan, or None."""
+        return self._nm('Ex. Wavelength (nm)')
+
+    @property
+    def emission(self):
+        """Emission wavelength (nm) of an excitation scan, or None."""
+        return self._nm('Em. Wavelength (nm)')
+
+    @property
+    def slits(self):
+        """(excitation, emission) slit widths in nm; None where not stored."""
+        return self._nm('Ex. Slit (nm)'), self._nm('Em. Slit (nm)')
+
+    @property
     def x_label(self):
         mode = self.info.get('X Mode', 'Nanometers')
         return {'Nanometers': 'Wavelength (nm)', 'Wavenumbers': 'Wavenumber (cm⁻¹)'}.get(mode, mode)
 
     @property
     def y_label(self):
+        if self.kind == 'fluorescence':
+            return 'Intensity (a.u.)'
         return self.info.get('Y Mode', 'Abs')
+
+    @property
+    def describe(self):
+        """'UV-vis', 'Fluor. emission, Ex 445 nm', 'Fluor. excitation, Em 520 nm'."""
+        if self.kind != 'fluorescence':
+            return 'UV-vis'
+        mode = self.scan_mode.lower() or 'emission'
+        if mode.startswith('em') and self.excitation:
+            return f'Fluor. emission, Ex {self.excitation:g} nm'
+        if mode.startswith('ex') and self.emission:
+            return f'Fluor. excitation, Em {self.emission:g} nm'
+        return f'Fluor. {mode}'
 
     @property
     def file_name(self):
@@ -238,7 +288,8 @@ def read_csv(path):
     names = [c.strip() for c in rows[0][::2]]
     while names and not names[-1]:
         names.pop()
-    if not names or 'Abs' not in ','.join(rows[1]) and '%T' not in ','.join(rows[1]) and 'nm' not in ','.join(rows[1]):
+    head = ','.join(rows[1])
+    if not names or not any(k in head for k in ('Abs', '%T', 'nm', 'Intensity')):
         raise ValueError('Not a Cary CSV export (no "Wavelength (nm),Abs" header)')
     cols = [([], []) for _ in names]
     r = 2

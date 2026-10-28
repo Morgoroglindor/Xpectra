@@ -1,7 +1,7 @@
-"""Draws uvviewer.ico (the program / installer icon): an absorption band filled with the colour of each wavelength, on
+"""Draws spectraviewer.ico (the program / installer icon): an absorption band filled with the colour of each wavelength, on
 a near-black rounded square (LC viewer's icon is white peaks on magenta; this one should not be mistaken for it).
 
-    python tools\\make_icon.py          (writes uvviewer.ico next to the sources)
+    python tools\\make_icon.py          (writes spectraviewer.ico next to the sources)
 """
 import math
 import os
@@ -46,6 +46,6 @@ def draw(size=256):
 
 
 if __name__ == '__main__':
-    out = os.path.join(HERE, 'uvviewer.ico')
+    out = os.path.join(HERE, 'spectraviewer.ico')
     draw(256).save(out, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     print(out)

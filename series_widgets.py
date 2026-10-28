@@ -1,0 +1,240 @@
+"""
+series_widgets.py - the pieces that show a series (the value at a wavelength against time, pH, ...), shared by the
+side plot of the Spectra tab, the Kinetics tab and the Map tab:
+
+    VariablePicker      what the scans are plotted against (spectra.VARIABLES; a text field for "number after a text")
+    FitControls         fit on / off, the model (fitting.MODELS) and an optional x range
+    SeriesPlot          a plot of series with their fits and a line of results under it
+
+Pickers of the same kind stay in step: changing one changes the others (a SyncGroup), so the three tabs always agree.
+"""
+import math
+
+import numpy as np
+from PyQt6 import QtCore, QtWidgets
+
+import fitting
+import spectra
+import theme
+from plotcanvas import PlotCanvas
+
+
+class SyncGroup(QtCore.QObject):
+    """Widgets that show one shared value: set() updates all of them and emits changed once."""
+    changed = QtCore.pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.members = []
+        self._busy = False
+
+    def add(self, w):
+        self.members.append(w)
+
+    def push(self, source):
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            state = source.state()
+            for w in self.members:
+                if w is not source:
+                    w.set_state(state)
+        finally:
+            self._busy = False
+        self.changed.emit()
+
+
+VARIABLE_GROUP = None
+FIT_GROUP = None
+
+
+def groups():
+    global VARIABLE_GROUP, FIT_GROUP
+    if VARIABLE_GROUP is None:
+        VARIABLE_GROUP, FIT_GROUP = SyncGroup(), SyncGroup()
+    return VARIABLE_GROUP, FIT_GROUP
+
+
+class VariablePicker(QtWidgets.QWidget):
+    """'x from' [combo] [text after which the number is read]."""
+
+    def __init__(self, label='x', parent=None):
+        super().__init__(parent)
+        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
+        if label:
+            h.addWidget(QtWidgets.QLabel(label))
+        self.combo = QtWidgets.QComboBox()
+        for key, text in spectra.VARIABLES:
+            self.combo.addItem(text, key)
+        self.combo.setToolTip('What the spectra of a series are plotted against:\n'
+                              'time from the file name (…_t30min), the scan name (controle_50) or the collection time;\n'
+                              'pH from the file name (…_pH7); the excitation / emission wavelength of fluorescence scans;\n'
+                              'the number after a text you type (e.g. "Ex" in …_Ex445_…, "c" in …_c50); or the list order.')
+        self.key = QtWidgets.QLineEdit(); self.key.setPlaceholderText('text, e.g. Ex'); self.key.setFixedWidth(90)
+        self.key.setToolTip('The number right after this text in the file name (else the scan name) is the value')
+        h.addWidget(self.combo); h.addWidget(self.key)
+        self.key.setVisible(False)
+        self.group = groups()[0]
+        self.group.add(self)
+        self.combo.currentIndexChanged.connect(self._changed)
+        self.key.editingFinished.connect(self._changed)
+
+    def _changed(self, *_):
+        self.key.setVisible(self.combo.currentData() == 'custom')
+        self.group.push(self)
+
+    def state(self):
+        return self.combo.currentData(), self.key.text().strip()
+
+    def set_state(self, state):
+        source, key = state
+        self.combo.blockSignals(True); self.key.blockSignals(True)
+        i = self.combo.findData(source)
+        self.combo.setCurrentIndex(i if i >= 0 else 0)
+        self.key.setText(key)
+        self.key.setVisible(source == 'custom')
+        self.combo.blockSignals(False); self.key.blockSignals(False)
+
+    def label(self, traces=()):
+        source, key = self.state()
+        return spectra.variable_label(spectra.resolve_source(list(traces), source), key)
+
+
+class FitControls(QtWidgets.QWidget):
+    """[x] Fit [model]  from [ ] to [ ]."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
+        self.on = QtWidgets.QCheckBox('Fit')
+        self.on.setToolTip('Fit each series to the model and draw the fitted curve (dashed)')
+        self.model = QtWidgets.QComboBox()
+        for key, (label, formula, _f, _p) in fitting.MODELS.items():
+            self.model.addItem(label, key)
+            self.model.setItemData(self.model.count() - 1, formula, QtCore.Qt.ItemDataRole.ToolTipRole)
+        self.lo = QtWidgets.QLineEdit(); self.hi = QtWidgets.QLineEdit()
+        for w, tip in ((self.lo, 'Fit from this x (empty: from the first point)'),
+                       (self.hi, 'Fit up to this x (empty: to the last point)')):
+            w.setPlaceholderText('all'); w.setFixedWidth(56); w.setToolTip(tip)
+        h.addWidget(self.on); h.addWidget(self.model)
+        h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
+        self.group = groups()[1]
+        self.group.add(self)
+        self.on.toggled.connect(self._changed)
+        self.model.currentIndexChanged.connect(self._changed)
+        self.lo.editingFinished.connect(self._changed); self.hi.editingFinished.connect(self._changed)
+        self._formula()
+
+    def _formula(self):
+        self.model.setToolTip(fitting.MODELS[self.model.currentData()][1])
+
+    def _changed(self, *_):
+        self._formula()
+        self.group.push(self)
+
+    def state(self):
+        return self.on.isChecked(), self.model.currentData(), self.lo.text(), self.hi.text()
+
+    def set_state(self, state):
+        on, model, lo, hi = state
+        for w in (self.on, self.model, self.lo, self.hi):
+            w.blockSignals(True)
+        self.on.setChecked(bool(on))
+        i = self.model.findData(model)
+        self.model.setCurrentIndex(i if i >= 0 else 0)
+        self.lo.setText(lo); self.hi.setText(hi)
+        for w in (self.on, self.model, self.lo, self.hi):
+            w.blockSignals(False)
+        self._formula()
+
+    def settings(self):
+        """(on, model, x_lo or None, x_hi or None)."""
+        def num(t):
+            try:
+                return float(t.replace(',', '.'))
+            except ValueError:
+                return None
+        on, model, lo, hi = self.state()
+        return on, model, num(lo), num(hi)
+
+
+def draw_series(ax, series, fit_settings, x_unit, lines=True):
+    """Plot [(label, colour, x, y), ...] on ax with their fits; returns [(label, FitResult)] (fits only)."""
+    on, model, lo, hi = fit_settings
+    out = []
+    for label, col, x, y in series:
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        ax.plot(x, y, 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2, alpha=0.55 if on else 1.0,
+                label=label)
+        if on:
+            r = fitting.fit(model, x, y, lo, hi, x_unit)
+            out.append((label, r))
+            if r.ok:
+                fin = np.isfinite(x)
+                a = lo if lo is not None else float(np.min(x[fin]))
+                b = hi if hi is not None else float(np.max(x[fin]))
+                xs = np.linspace(a, b, 300)
+                ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
+    return out
+
+
+def fit_text(results, x_unit):
+    """The results under a plot: one line per series."""
+    if not results:
+        return ''
+    lines = []
+    for label, r in results:
+        head = f'<b>{label}</b>' if label else ''
+        lines.append(f'{head}{": " if head else ""}{r.summary(x_unit)}')
+    return '<br>'.join(lines)
+
+
+class SeriesPlot(QtWidgets.QWidget):
+    """A plot of series against the series variable, the fit controls above it and the results under it."""
+
+    def __init__(self, title='', parent=None, picker=True):
+        super().__init__(parent)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(4)
+        top = QtWidgets.QHBoxLayout()
+        self.title = QtWidgets.QLabel(title); self.title.setObjectName('pdaH')
+        top.addWidget(self.title); top.addStretch(1)
+        v.addLayout(top)
+        row = QtWidgets.QHBoxLayout()
+        self.picker = VariablePicker('x') if picker else None
+        if self.picker:
+            row.addWidget(self.picker)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.fit = FitControls()
+        v.addWidget(self.fit)
+        self.plot = PlotCanvas()
+        v.addWidget(self.plot, 1)
+        self.results = QtWidgets.QLabel()
+        self.results.setWordWrap(True)
+        self.results.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.results.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.results.setMinimumHeight(18)
+        v.addWidget(self.results)
+        self.fit_results = []
+
+    def draw(self, series, x_label, y_label, message='', marker=None, lines=True):
+        """series: [(label, colour, x, y)]; marker: an x to draw a vertical line at (the map's selected row)."""
+        c = self.plot
+        ax = c.layout(1)[0]
+        unit = x_label[x_label.find('(') + 1:x_label.find(')')] if '(' in x_label else ''
+        if series and any(np.isfinite(np.asarray(y, float)).any() for _l, _c, _x, y in series):
+            self.fit_results = draw_series(ax, series, self.fit.settings(), unit, lines)
+            ax.set_xlabel(x_label); ax.set_ylabel(y_label)
+            if marker is not None and math.isfinite(marker):
+                ax.axvline(marker, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
+            if len(series) > 1 or self.fit_results:
+                ax.legend(fontsize=7, loc='best')
+        else:
+            self.fit_results = []
+            ax.text(0.5, 0.5, message or 'Nothing to show', ha='center', va='center', transform=ax.transAxes,
+                    color=theme.T['muted'], wrap=True)
+            ax.set_xticks([]); ax.set_yticks([])
+        c.style(); c.apply_view(); c.draw_idle()
+        self.results.setText(f"<span style='color:{theme.T['text']}'>{fit_text(self.fit_results, unit)}</span>")
+        return self.fit_results

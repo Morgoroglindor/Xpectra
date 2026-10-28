@@ -1,25 +1,35 @@
 """
 spectra.py - the numbers behind the viewer: processing a trace for display, absorbance at a wavelength, peaks,
-kinetics (absorbance against time over a series of scans) and the CSV tables. No Qt here.
+series (the value at a wavelength against time, pH, ... over a set of scans) and the CSV tables. No Qt here.
 
-    y = processed(trace, opts)              # smoothing, zero at a wavelength, normalisation (Options)
+    x, y = processed(trace, opts)           # mask, smoothing, derivative, zero, normalisation (Options)
     abs_at(x, y, 450.0, window=2)           # mean absorbance over 448-452 nm (or interpolated when window=0)
     find_peaks(x, y, rel_prominence=5)      # [(wavelength, absorbance), ...] highest first
-    scan_time(trace, first)                 # minutes: from the file name (..._t30min) or the collection time
+    series_x(trace, 'ph')                   # the series variable of a scan: time, pH, Ex, a number in its name
 """
 import csv
 import math
 import os
 import re
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import signal
+from scipy import ndimage, signal
+
+
+SMOOTHING = (('off', 'Off'), ('sg', 'Savitzky-Golay'), ('ma', 'Moving average'), ('gauss', 'Gaussian'))
+DERIV_METHODS = (('sg', 'Savitzky-Golay'), ('diff', 'Finite differences'))
 
 
 @dataclass
 class Options:
-    smooth: int = 0                                         # Savitzky-Golay window in points (0 = off)
+    smooth_method: str = 'off'                              # SMOOTHING: off / sg / ma / gauss
+    window: int = 11                                        # points (odd) for Savitzky-Golay and the moving average
+    poly: int = 2                                           # Savitzky-Golay polynomial order
+    sigma: float = 2.0                                      # Gaussian width (nm)
+    deriv: int = 0                                          # 0, 1 or 2: the derivative d^n y / d lambda^n
+    deriv_method: str = 'sg'                                # DERIV_METHODS: Savitzky-Golay or finite differences
     zero_on: bool = False                                   # subtract the absorbance at zero_wl (scattering / drift)
     zero_wl: float = 800.0
     normalize: bool = False                                 # divide by the maximum inside [norm_lo, norm_hi]
@@ -58,7 +68,8 @@ def cutoff(x, y):
 def scatter_regions(trace):
     """[(lo, hi) nm] of a fluorescence scan taken by scattered light, not emission: the excitation light itself (an
     emission scan starting just above Ex), +- the two slit widths together (20 nm when not stored), and its second order
-    at 2 x Ex, +- 1.5 times that (it is broader: on the Eclipse files its foot reaches ~25 nm out with 10 nm slits). For an excitation scan the same around Em and Em / 2. [] for absorbance or unknown scans."""
+    at 2 x Ex, +- 1.5 times that (it is broader: on the Eclipse files its foot reaches ~25 nm out with 10 nm slits).
+    For an excitation scan the same around Em and Em / 2. [] for absorbance or unknown scans."""
     if getattr(trace, 'kind', 'absorbance') != 'fluorescence':
         return []
     ex_slit, em_slit = trace.slits
@@ -110,18 +121,68 @@ def processed(trace, opts):
     y = y.copy()
     if opts.mask_over:
         y[masked(trace, x, y)] = np.nan
-    ok = np.isfinite(y)
-    if opts.smooth and opts.smooth >= 5 and ok.sum() > opts.smooth:
-        w = opts.smooth | 1                                 # odd window
-        y[ok] = signal.savgol_filter(y[ok], w, 2)
-    if opts.zero_on:
+    if opts.smooth_method != 'off' or opts.deriv:
+        ok = np.isfinite(y)
+        edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
+        out = np.full(len(y), np.nan)
+        for a, b in zip(edges[::2], edges[1::2]):           # each unmasked stretch on its own
+            out[a:b] = _smooth_derive(x[a:b], y[a:b], opts)
+        y = out
+    if opts.zero_on and not opts.deriv:                     # a derivative has no offset to remove
         y = y - abs_at(x, y, opts.zero_wl)
     if opts.normalize:
-        m = (x >= min(opts.norm_lo, opts.norm_hi)) & (x <= max(opts.norm_lo, opts.norm_hi))
-        top = np.nanmax(y[m]) if m.any() else np.nan
+        m = (x >= min(opts.norm_lo, opts.norm_hi)) & (x <= max(opts.norm_lo, opts.norm_hi)) & np.isfinite(y)
+        top = (np.max(np.abs(y[m])) if opts.deriv else np.max(y[m])) if m.any() else np.nan
         if np.isfinite(top) and top != 0:
             y = y / top
     return x, y
+
+
+def _odd_window(w, n, poly=0):
+    """An odd window of at most n points, above the polynomial order."""
+    w = int(w) | 1
+    if w > n:
+        w = n if n % 2 else n - 1
+    return w if w > poly else 0
+
+
+def _smooth_derive(x, y, opts):
+    """Smoothing and derivative of one unmasked stretch (x ascending). The points are resampled to an even step (the
+    median spacing: the Cary's steps wander ~10 %), filtered there and read back at the original wavelengths."""
+    n = len(x)
+    if n < 3:
+        return y if not opts.deriv else np.full(n, np.nan)
+    step = float(np.median(np.diff(x)))
+    xu = np.arange(x[0], x[-1] + step / 2, step)
+    yu = np.interp(xu, x, y)
+    method = opts.smooth_method
+    w = _odd_window(opts.window, len(xu), opts.poly)
+    if method == 'ma' and w:
+        yu = ndimage.uniform_filter1d(yu, w, mode='nearest')
+    elif method == 'gauss' and opts.sigma > 0:
+        yu = ndimage.gaussian_filter1d(yu, opts.sigma / step, mode='nearest')
+    elif method == 'sg' and w and not (opts.deriv and opts.deriv_method == 'sg'):
+        yu = signal.savgol_filter(yu, w, opts.poly, mode='interp')      # (a Savitzky-Golay derivative smooths itself)
+    if opts.deriv:
+        wd = _odd_window(opts.window, len(xu), max(opts.poly, opts.deriv))
+        if opts.deriv_method == 'sg' and wd:
+            yu = signal.savgol_filter(yu, wd, max(opts.poly, opts.deriv), deriv=opts.deriv, delta=step, mode='interp')
+        else:
+            for _ in range(opts.deriv):
+                yu = np.gradient(yu, step)
+    return np.interp(x, xu, yu)
+
+
+def y_label(trace, opts):
+    """'Abs', 'dAbs/dλ (nm⁻¹)', 'd²Intensity/dλ² (a.u. nm⁻²)', ... for what processed() returns."""
+    base = trace.y_label
+    if not opts.deriv:
+        return base
+    name, unit = (base.split(' (', 1) + [''])[:2]
+    unit = unit.rstrip(')')
+    per = 'nm⁻¹' if opts.deriv == 1 else 'nm⁻²'
+    d = 'd' if opts.deriv == 1 else 'd²'
+    return f'{d}{name}/dλ{"" if opts.deriv == 1 else "²"} ({(unit + " ") if unit else ""}{per})'
 
 
 def abs_at(x, y, wl, window=0.0):
@@ -142,9 +203,10 @@ def abs_at(x, y, wl, window=0.0):
     return float(np.interp(wl, x, y))
 
 
-def find_peaks(x, y, rel_prominence=5.0, lo=None, hi=None, max_peaks=8):
+def find_peaks(x, y, rel_prominence=5.0, lo=None, hi=None, max_peaks=8, min_prominence=MIN_PROMINENCE):
     """Local maxima (wavelength, y) inside [lo, hi], highest first, that stand out by at least rel_prominence % of the
-    spectrum's height there (so noise on the flat part is not a peak, whatever the scale)."""
+    spectrum's height there (so noise on the flat part is not a peak, whatever the scale) and by min_prominence (in
+    absorbance: 0 for a derivative, whose values are far smaller)."""
     m = np.ones(len(x), bool)
     if lo is not None:
         m &= x >= lo
@@ -160,7 +222,7 @@ def find_peaks(x, y, rel_prominence=5.0, lo=None, hi=None, max_peaks=8):
     edges = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
     for a, b in zip(edges[::2], edges[1::2]):               # each unmasked stretch on its own: a mask edge is no peak
         if b - a >= 3:
-            idx, _ = signal.find_peaks(y[a:b], prominence=max(span * rel_prominence / 100, MIN_PROMINENCE))
+            idx, _ = signal.find_peaks(y[a:b], prominence=max(span * rel_prominence / 100, min_prominence))
             found += [(float(x[a + i]), float(y[a + i])) for i in idx]
     return sorted(found, key=lambda p: -p[1])[:max_peaks]
 
@@ -223,41 +285,122 @@ def series_names(traces):
     return [None]
 
 
-def scan_time(trace, first=None, source='name'):
-    """Minutes for a trace in a kinetics series. source: 'name' (file name), 'scan' (the number ending the scan name,
-    else the file name) or 'clock' (collection time minus `first`, a datetime). None when unknown."""
+# The series variable: what each scan of a series is plotted against (the Kinetics tab, the side plot, the map).
+VARIABLES = (('auto', 'Time - automatic'), ('name', 'Time - file name (…_t30min)'),
+             ('scan', 'Time - scan name (controle_50), else file name'), ('clock', 'Time - collection time'),
+             ('ph', 'pH - file name (…_pH7)'), ('ex', 'Excitation wavelength'), ('em', 'Emission wavelength'),
+             ('custom', 'Number after a text (type it)'), ('order', 'Order in the list'))
+_PH = re.compile(r'(?:^|[_\-\s])pH\s*[=_]?\s*(\d+(?:[.,]\d+)?)', re.I)
+
+
+def number_after(text, key):
+    """The number written right after `key` in text ('Ex' in 'B4Beet_Ex521_...' -> 521); None if there is none."""
+    if not key:
+        return None
+    m = re.search(re.escape(key) + r'\s*[=_]?\s*(-?\d+(?:[.,]\d+)?)', text, re.I)
+    return float(m.group(1).replace(',', '.')) if m else None
+
+
+def variable_label(source, key=''):
+    return {'ph': 'pH', 'ex': 'Excitation (nm)', 'em': 'Emission (nm)', 'order': 'Spectrum no.',
+            'custom': key or 'Value'}.get(source, 'Time (min)')
+
+
+def series_x(trace, source='name', first=None, key=''):
+    """The series variable of a scan, or None when it has none. source (VARIABLES): 'name' / 'scan' / 'clock' times in
+    minutes ('clock': collection time minus `first`, a datetime), 'ph' from the file name, 'ex' / 'em' from the
+    instrument's text (fluorescence), 'custom': the number after `key` in the file name (else the scan name).
+    'auto' and 'order' are settled by series() over the whole set."""
+    stem = os.path.splitext(os.path.basename(trace.path or trace.name))[0]
     if source == 'scan':
         t = time_from_scan_name(trace.name)
         return t if t is not None else time_from_name(trace.path or trace.name)
     if source == 'name':
         return time_from_name(trace.path or trace.name)
-    c = trace.collected
+    if source == 'ph':
+        m = _PH.search(stem) or _PH.search(trace.name)
+        return float(m.group(1).replace(',', '.')) if m else None
+    if source in ('ex', 'em'):
+        v = getattr(trace, 'excitation' if source == 'ex' else 'emission', None)
+        return v if v is not None else number_after(stem, 'Ex' if source == 'ex' else 'Em')
+    if source == 'custom':
+        v = number_after(stem, key)
+        return v if v is not None else number_after(trace.name, key)
+    c = getattr(trace, 'collected', None)
     if c is None or first is None:
         return None
     return (c - first).total_seconds() / 60
 
 
-def kinetics(traces, wavelengths, opts, source='auto', window=0.0):
-    """Rows (trace, minutes, [y at each wavelength], series) sorted by series and time; traces without a time go last.
-    series is None when everything is one series (series_names). source 'auto': the file names when any of them holds
-    a time, else the clock. With the clock each series counts from its own first scan."""
+def scan_time(trace, first=None, source='name'):
+    """Minutes for a trace in a kinetics series (series_x for the time sources)."""
+    return series_x(trace, source, first)
+
+
+def resolve_source(traces, source):
+    """'auto': the file names when any of them holds a time, else the clock."""
     if source == 'auto':
-        source = 'name' if any(time_from_name(t.path or t.name) is not None for t in traces) else 'clock'
+        return 'name' if any(time_from_name(t.path or t.name) is not None for t in traces) else 'clock'
+    return source
+
+
+def kinetics(traces, wavelengths, opts, source='auto', window=0.0, key=''):
+    """Rows (trace, x, [y at each wavelength], series) sorted by series and x; traces without an x go last. x is the
+    series variable (series_x; time in minutes by default). series is None when everything is one series
+    (series_names). With the clock each series counts from its own first scan; 'order' numbers each series' scans."""
+    source = resolve_source(traces, source)
     groups = series_names(traces)
+    name_key = key
     key = (lambda t: None) if groups == [None] else (lambda t: series_key(t.name))
     first = {}
     for t in traces:
         if t.collected is not None:
             k = key(t)
             first[k] = min(first.get(k, t.collected), t.collected)
-    rows = []
+    rows, count = [], {}
     for t in traces:
         x, y = processed(t, opts)
         k = key(t)
-        rows.append((t, scan_time(t, first.get(k), source), [abs_at(x, y, wl, window) for wl in wavelengths], k))
+        if source == 'order':
+            v = float(count.get(k, 0)); count[k] = v + 1
+        else:
+            v = series_x(t, source, first.get(k), name_key)
+        rows.append((t, v, [abs_at(x, y, wl, window) for wl in wavelengths], k))
     order = {g: i for i, g in enumerate(groups)}
     rows.sort(key=lambda r: (order[r[3]], r[1] is None, r[1] if r[1] is not None else 0))
     return rows
+
+
+def series_matrix(traces, opts, source='auto', key=''):
+    """The spectra of one series as a map: (values, grid, Z, members). values: the series variable, ascending, one
+    per row (scans with the same value - replicates - are averaged); grid: wavelengths (an even step: the median step
+    of the scans, over the range of all of them); Z: rows x wavelengths, NaN outside a scan and where it is masked;
+    members: the scans of each row. Scans without a value are left out."""
+    rows = [r for r in kinetics(traces, [], opts, source, key=key) if r[1] is not None]
+    if not rows:
+        return np.array([]), np.array([]), np.zeros((0, 0)), []
+    data = [(v, t, *processed(t, opts)) for t, v, _vals, _ser in rows]
+    lo = min(float(x[0]) for *_a, x, _y in data); hi = max(float(x[-1]) for *_a, x, _y in data)
+    step = float(np.median(np.concatenate([np.diff(x) for *_a, x, _y in data if len(x) > 1]))) or 1.0
+    grid = np.arange(lo, hi + step / 2, step)
+    values, Z, members = [], [], []
+    for v in sorted({d[0] for d in data}):
+        acc = []
+        for vv, t, x, y in data:
+            if vv != v:
+                continue
+            ok = np.isfinite(y)
+            z = np.full(len(grid), np.nan)
+            if ok.sum() >= 2:
+                z = np.interp(grid, x[ok], y[ok], left=np.nan, right=np.nan)
+                z[np.interp(grid, x, ok.astype(float)) < 0.999] = np.nan      # inside a masked stretch
+            acc.append(z)
+        values.append(v)
+        with warnings.catch_warnings():                   # a wavelength no replicate covers stays NaN, quietly
+            warnings.simplefilter('ignore', RuntimeWarning)
+            Z.append(np.nanmean(acc, axis=0) if len(acc) > 1 else acc[0])
+        members.append([t for vv, t, _x, _y in data if vv == v])
+    return np.array(values, float), grid, np.array(Z), members
 
 
 # ------------------------------------------------------------------------------------------------ CSV tables

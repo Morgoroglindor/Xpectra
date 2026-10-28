@@ -29,8 +29,11 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.twins = {}                                     # panel -> its right-hand axis
         self.layout(1)
         self.view = None                                    # {'x': xlim, 'y': {panel index: ylim}} or None = automatic
-        self.on_click = None                                # callables set by the owner
-        self.on_hover = None
+        self.on_click = None                                # callables set by the owner: on_click(x)
+        self.on_click_xy = None                             # on_click_xy(panel index, x, y), called instead when set
+        self.on_hover = None                                # on_hover(x, y)  (None, None outside)
+        self.on_hover_xy = None                             # on_hover_xy(panel index or None, x, y)
+        self.on_key = None                                  # on_key(key name): keys other than F
         self.on_reset = None
         self._press = None                                  # (button, panel index, x px, y px, xdata, ydata, xlim, ylim)
         self._box = None
@@ -147,6 +150,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         i = self._in(e)
         if self.on_hover:
             self.on_hover(e.xdata, e.ydata)
+        if self.on_hover_xy:
+            self.on_hover_xy(i, e.xdata, e.ydata)
         if not self._press:
             return
         btn, pi, px, py, x0, y0, xl, yl = self._press
@@ -180,8 +185,11 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ax.set_ylim(y, y + h)
                 self._remember(pi)
             self.draw_idle()
-        elif btn == 1 and abs(e.x - px) <= DRAG_PX and abs(e.y - py) <= DRAG_PX and self.on_click and x0 is not None:
-            self.on_click(x0)
+        elif btn == 1 and abs(e.x - px) <= DRAG_PX and abs(e.y - py) <= DRAG_PX and x0 is not None:
+            if self.on_click_xy:
+                self.on_click_xy(pi, x0, y0)
+            elif self.on_click:
+                self.on_click(x0)
 
     def _wheel(self, e):
         i = self._in(e)
@@ -203,3 +211,5 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _key(self, e):
         if e.key in ('f', 'F'):
             self.reset_view()
+        elif self.on_key and e.key:
+            self.on_key(e.key)

@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 from conftest import spectrum
@@ -87,3 +88,34 @@ def test_main_block_is_last():
     tree = ast.parse(open(spectra_viewer.__file__, encoding='utf-8').read())
     last = tree.body[-1]
     assert isinstance(last, ast.If) and ast.unparse(last.test) == "__name__ == '__main__'"
+
+
+def test_side_plot_map_and_fits(app, dsw_file, tmp_path, monkeypatch):
+    import spectra_viewer
+    paths = [dsw_file(f'run_t{m}min.DSW', [('s', *spectrum(height=0.9 * np.exp(-0.01 * m) + 0.05), '9/21/2026 10:00:00 AM')])
+             for m in range(0, 200, 20)]
+    w = spectra_viewer.MainWindow(paths)
+    w.k_fit.set_state((True, 'exp1', '', '')); w.k_fit.group.push(w.k_fit)
+    assert w.side.fit.state()[0] and w.map_tab.side.fit.state()[0]        # one fit setting for all the plots
+    w.set_cursor(450.0); w.redraw_now()
+    (label, r), = w.side.fit_results
+    assert r.params['k'][0] == pytest.approx(0.01, rel=0.02)
+    assert 'k = 0.0100' in w.side.results.text()
+    w.deriv.setCurrentIndex(2); w.redraw_now()                             # 2nd derivative: bands are minima
+    assert w.peak_table.item(0, 5).text() == '450'
+    w.deriv.setCurrentIndex(0)
+    w.tabs.setCurrentIndex(2); w.redraw_now()
+    m = w.map_tab
+    assert len(m.values) == 10 and m.sel_wl == pytest.approx(450, abs=1)    # starts at the λ cursor
+    m._key('up'); assert m.sel_row == 1
+    m._clicked(0, 500.0, 120.0); assert m.sel_row == 6 and m.sel_wl == 500
+    assert 'Time (min) = 120' in m.info.text()
+    out = tmp_path / 'map.csv'
+    monkeypatch.setattr(w, '_ask_save', lambda *a: str(out))
+    w.export_csv()
+    assert out.read_text().splitlines()[0].startswith('Time (min),')
+    fits = tmp_path / 'fits.csv'
+    monkeypatch.setattr(w, '_ask_save', lambda *a: str(fits))
+    w.export_fits()
+    assert 'First order (exponential)' in fits.read_text()
+    w.close()

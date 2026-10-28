@@ -9,10 +9,14 @@ Tests:             pip install -r requirements-dev.txt  ;  python -m pytest
                    when the instrument's .csv export sits next to a scan, the numbers are checked against it)
 
 Files
-  spectra_viewer.py  window + entry point: file list, Spectra tab, Kinetics tab, export
+  spectra_viewer.py  window + entry point: file list, Spectra tab (+ series plot), Kinetics tab, export
+  map_tab.py       the Map tab: heat map of a series with the selected spectrum and the value at the selected wavelength
+  series_widgets.py  the series variable picker, the fit controls and the series plot (kept in step between the tabs)
+  fitting.py       the fit models, starting values, errors, R², half-lives
   cary_reader.py   reads .DSW / .BSW / .FBSW / .FDSW / .csv into Trace objects (name, x, y, the stored text, parsed
                    parameters, kind = absorbance / fluorescence) and kinetics tables into Column objects
-  spectra.py       display processing (smooth, zero, normalise, masking), value at a wavelength, peaks, kinetics, CSV
+  spectra.py       processing (masking, smoothing, derivatives, zero, normalise), value at a wavelength, peaks, the
+                   series variable (time, pH, Ex, ...), series and map matrices, CSV
   plotcanvas.py    matplotlib panels on a shared x axis with the mouse handling (box zoom, wheel, pan, F = reset,
                    click = lambda cursor)
   theme.py, icons.py, applog.py   look (light / dark), toolbar icons, log file + crash dialog - copied from LC_viewer
@@ -40,7 +44,33 @@ Using it
     shows everything. Click to place the lambda cursor; Ctrl+Left / Ctrl+Right move it by 1 nm.
   Display (as in LC viewer): Overlay; Normalize (each spectrum divided by its maximum in the normalise range); Stack
     (each on its own level above the one before; spacing in heights of the tallest spectrum of its panel - 1.1 = no
-    overlap, smaller = waterfall). Savitzky-Golay smoothing, zero at a wavelength.
+    overlap, smaller = waterfall; heights measured inside the peak range). Zero at a wavelength.
+  Smoothing and derivatives (third row of the display bar):
+    Smoothing: Savitzky-Golay (window in points, polynomial order), moving average (window) or Gaussian (sigma, nm).
+    Derivative: 1st or 2nd, by Savitzky-Golay (the window polynomial's derivative: smooths as it goes; window, order)
+      or finite differences (point to point after the smoothing). Each unmasked stretch is resampled to an even step
+      (the Cary's steps wander ~10 %), processed, and read back at the original wavelengths. Checked on a Gaussian band:
+      zero crossing / minimum at the band centre, slope and curvature as calculated.
+    On a 2nd derivative the bands are minima: those are marked (^) and listed as peaks / lambda max. The y scale of a
+    derivative comes from the peak range (the solvent-cutoff edge would swamp it). Everything downstream - series
+    plot, Kinetics, Map, exported spectra - uses the processed spectra.
+  Series plot (beside the spectra; tick "Series plot" under them): the value at the lambda cursor against the series
+    variable over the ticked spectra, one line per series; follows the cursor.
+  Series variable (series plot, Kinetics, Map - one setting for all three): time from the file name / the scan name /
+    the collection time (or automatic), pH from the file name (..._pH7), the excitation or emission wavelength
+    (fluorescence: from the instrument's text, else Ex445 / Em520 in the name), the number after a text you type
+    (e.g. "c" for ..._c50), or the order in the list.
+  Fit (series plot, Kinetics, Map - one setting for all three): First order y = A·e^(-kx) + C (decay, or rise with A
+    < 0), first order without offset, two exponentials (fast one first), second order y = A/(1 + kx) + C, linear,
+    titration y = low + (high - low)/(1 + 10^(n(pKa - x))). Optional x range. Starting values from the data (the rates
+    tried over the x range), scipy curve_fit; results: each parameter +- standard error, t½ (and tau), R². A warning
+    names parameters whose error exceeds their value (too many parameters for the data). File > Export the fit results.
+  Map (Ctrl+M): the spectra of one series (one kind; one multi-cell series) as a heat map, wavelength across and the
+    series variable up; scans with the same value (replicates) are averaged; masked regions blank. Under it the
+    spectrum of the selected row (the others grey), beside it the value at the selected wavelength against the
+    variable (with the fit). Click the map: that row and wavelength; click the spectrum: that wavelength; Up / Down,
+    Left / Right step. Starts at the lambda cursor, else the main band. Colours: viridis ... RdBu_r; scale over the
+    peak range: full, robust (1-99 %, default) or symmetric around 0 (derivatives); steps or interpolated rows.
   UV-vis and fluorescence together: Layout Panels = absorbance above, fluorescence below, one wavelength axis (x zoom
     and pan move both, y each its own), like LC viewer's PDA and MS plots; One plot = together, fluorescence on a
     right-hand axis (Normalize: one scale - absorption against emission, the Stokes shift).
@@ -65,8 +95,10 @@ Using it
     each other column is listed (tick it) and plotted in the Kinetics tab against minutes, next to the series from
     spectra; wavelength columns (lambda_maximo_nm) go on a right-hand nm axis. A CSV whose first column is wavelength
     opens as spectra, one per column.
-  Export: Ctrl+E = CSV of what the open tab shows (the ticked spectra after the display options, or the kinetics
-    table); File menu: peaks table, kinetics table. Ctrl+S = figure (PNG 300 dpi / SVG / PDF, light theme).
+  Export: Ctrl+E = CSV of what the open tab shows (the ticked spectra after the display options, the kinetics table,
+    or the map: a row per series value, a column per wavelength); File menu: peaks table, kinetics table, map, fit
+    results. Ctrl+S = figure of the open tab; File > Save the series plot = the plot beside the spectra or the map
+    (PNG 300 dpi / SVG / PDF, light theme).
 
 Settings (theme, window position, recent files, the display options) are kept in the registry
 (HKCU\Software\SpectraViewer; "UV viewer" kept its own under UVViewer); SPV_SETTINGS_FILE=file.ini moves them to a file

@@ -1,0 +1,92 @@
+"""Smoothing / derivatives, the series variable, the map matrix and the fit models."""
+import numpy as np
+import pytest
+
+import cary_reader
+import fitting
+import spectra
+from conftest import spectrum
+
+
+def _band(noise=0.002, seed=0):
+    rng = np.random.default_rng(seed)
+    x = np.sort(np.linspace(800, 200, 601) + rng.normal(0, 0.05, 601))[::-1]     # wandering steps, like the Cary
+    y = np.exp(-((x - 450) / 30) ** 2) + rng.normal(0, noise, len(x))
+    return cary_reader.Trace('t', x, y, info={'Y Mode': 'Abs'})
+
+
+@pytest.mark.parametrize('method,dmethod', [('off', 'sg'), ('sg', 'sg'), ('gauss', 'diff'), ('ma', 'diff')])
+def test_derivatives_of_a_band(method, dmethod):
+    t = _band()
+    o1 = spectra.Options(smooth_method=method, deriv=1, deriv_method=dmethod, window=15, poly=3, sigma=3, mask_over=False)
+    x, y = spectra.processed(t, o1)
+    mid = (x > 380) & (x < 520)
+    assert x[mid][np.argmin(np.abs(y[mid]))] == pytest.approx(450, abs=1.5)           # zero crossing at the top
+    assert np.nanmax(y) == pytest.approx(np.sqrt(2 / np.e) / 30, rel=0.06)            # steepest slope of a Gaussian
+    o2 = spectra.Options(**{**o1.__dict__, 'deriv': 2})
+    x, y = spectra.processed(t, o2)
+    assert x[mid][np.nanargmin(y[mid])] == pytest.approx(450, abs=3)                  # 2nd derivative: a minimum
+    assert np.nanmin(y) == pytest.approx(-2 / 30 ** 2, rel=0.1)
+    assert spectra.y_label(t, o2) == 'd²Abs/dλ² (nm⁻²)'
+
+
+def test_smoothing_reduces_noise_and_keeps_gaps():
+    t = _band(noise=0.01)
+    true = lambda x: np.exp(-((x - 450) / 30) ** 2)
+    x, raw = spectra.processed(t, spectra.Options(mask_over=False))
+    x, sm = spectra.processed(t, spectra.Options(smooth_method='sg', window=15, poly=2, mask_over=False))
+    assert np.std(sm - true(x)) < 0.5 * np.std(raw - true(x))
+    t.y[(t.x > 300) & (t.x < 320)] = np.nan
+    x, d = spectra.processed(t, spectra.Options(deriv=2, window=15, poly=3, mask_over=True))
+    assert np.isnan(d[(x > 301) & (x < 319)]).all() and np.isfinite(d[x > 330]).all()
+
+
+def test_series_variables(tmp_path):
+    t = cary_reader.Trace('Sample4', np.arange(3.0), np.arange(3.0), info={'Ex. Wavelength (nm)': '445.00'},
+                          path=str(tmp_path / 'MalonaBeet_pH7_Ex445_Em475-900_20_20_High.FBSW'))
+    assert spectra.series_x(t, 'ph') == 7
+    assert spectra.series_x(t, 'ex') == 445
+    assert spectra.series_x(t, 'custom', key='Em') == 475
+    assert spectra.series_x(t, 'name') is None
+    assert spectra.variable_label('ph') == 'pH' and spectra.variable_label('custom', 'Em') == 'Em'
+    rows = spectra.kinetics([t, t], [1.0], spectra.Options(), 'order')
+    assert [r[1] for r in rows] == [0, 1]
+
+
+def test_series_matrix_averages_replicates(dsw_file):
+    tr = []
+    for name, h in (('run_t0min.DSW', 1.0), ('run_t0min_2.DSW', 0.8), ('run_t10min.DSW', 0.5)):
+        tr.append(cary_reader.read(dsw_file(name, [('s', *spectrum(height=h), '9/21/2026 10:00:00 AM')])).traces[0])
+    values, grid, Z, members = spectra.series_matrix(tr, spectra.Options(), 'name')
+    assert list(values) == [0, 10] and [len(m) for m in members] == [2, 1]
+    j = int(np.argmin(np.abs(grid - 450)))
+    assert Z[0, j] == pytest.approx(0.902, abs=0.01) and Z[1, j] == pytest.approx(0.502, abs=0.01)
+
+
+@pytest.mark.parametrize('model,truth,f', [
+    ('exp1', {'k': 0.0062}, lambda t: 0.9 * np.exp(-0.0062 * t) + 0.05),
+    ('exp1_0', {'k': 0.0062}, lambda t: 0.9 * np.exp(-0.0062 * t)),
+    ('exp2', {'k1': 0.05, 'k2': 0.004}, lambda t: 0.5 * np.exp(-0.05 * t) + 0.4 * np.exp(-0.004 * t) + 0.05),
+    ('second', {'k': 0.01}, lambda t: 0.8 / (1 + 0.01 * t) + 0.1),
+    ('linear', {'b': -0.002}, lambda t: 0.9 - 0.002 * t),
+])
+def test_fit_models_recover_their_parameters(model, truth, f):
+    t = np.arange(0, 281, 10.0)
+    y = f(t) + np.random.default_rng(1).normal(0, 0.002, len(t))
+    r = fitting.fit(model, t, y)
+    assert r.ok and r.r2 > 0.999
+    for name, v in truth.items():
+        assert r.params[name][0] == pytest.approx(v, rel=0.15)
+    assert not r.undetermined()
+
+
+def test_fit_pka_and_guard_rails():
+    pH = np.arange(1, 12.0)
+    y = 0.2 + 0.7 / (1 + 10 ** (6.3 - pH))
+    r = fitting.fit('pka', pH, y, x_unit='')
+    assert r.params['pKa'][0] == pytest.approx(6.3, abs=0.05)
+    assert 'pKa = 6.3' in r.summary('')
+    assert not fitting.fit('exp2', pH[:4], y[:4]).ok                 # too few points: said, not attempted
+    r = fitting.fit('exp1', np.arange(0, 280, 10.0), np.exp(-0.01 * np.arange(0, 280, 10.0)), x_lo=50)
+    assert r.n == 23                                                 # the x range limits the points
+    assert r.derived()['t½'][0] == pytest.approx(np.log(2) / 0.01, rel=1e-3)

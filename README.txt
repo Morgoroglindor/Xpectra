@@ -151,6 +151,8 @@ Using it
     in spectra_viewer.py.
   Spectra tab: Abs slider vertical on the left of the plot, settings in fold-up sections on the right (Section in
     spectra_viewer.py; open/closed remembered as panel/<title>). Lines & colours: COLOR_SCHEMES gradients, line width.
+  Text & axes: font (FontBox), sizes, frame, ticks, minor ticks, grid, decimal comma (CommaFormatter) - text_axes()
+    after each Spectra / Kinetics draw; saved with the settings and sessions.
   Plot proportions (View menu): Automatic = Origin 0.81 (paper style 0.84); fill the area, or height / width 0.84 (paper), 0.75, 0.67, 0.56, 1, or typed
     (Custom...) - matplotlib set_box_aspect on each panel; saved as plot_aspect in the settings.
   Language: View > Language > Portugues (i18n.py: a dictionary over the widgets; plots and messages stay English).

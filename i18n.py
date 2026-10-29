@@ -12,6 +12,13 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Text && axes': 'Texto e eixos', 'Text & axes': 'Texto e eixos', 'Font': 'Fonte', 'Numbers': 'Números',
+    'Axis titles': 'Títulos dos eixos', 'Legend': 'Legenda', 'Frame': 'Moldura', 'Ticks': 'Marcas',
+    'Minor ticks': 'Marcas menores', 'Grid': 'Grade', 'Decimal comma (0,5)': 'Vírgula decimal (0,5)',
+    'Automatic (open in paper style)': 'Automático (aberta no estilo artigo)', 'Full box': 'Caixa completa',
+    'Open (left and bottom)': 'Aberta (esquerda e embaixo)', 'Out': 'Para fora', 'In': 'Para dentro',
+    'Across': 'Cruzando', 'Automatic (none in paper style)': 'Automático (sem grade no estilo artigo)',
+    'On': 'Ligada', 'Off': 'Desligada',
     'Lines && colours': 'Linhas e cores', 'Baseline && subtract': 'Linha de base e subtração',
     'Smoothing && derivative': 'Suavização e derivada',
     'Lines & colours': 'Linhas e cores', 'Peaks': 'Picos', 'Baseline & subtract': 'Linha de base e subtração',

@@ -148,3 +148,25 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     assert fig.get_axes()[0].xaxis.label.get_fontfamily()[0] == 'Arial'
     assert w._paper_override is None
     w.paper_act.setChecked(False); w.close()
+
+
+def test_text_and_axes_settings(app, dsw_file, tmp_path):
+    import session
+    import spectra_viewer
+    w = _window(dsw_file)
+    w.tabs.setCurrentIndex(0)
+    w.font_family.set_family('Times New Roman')
+    w.font_tick.setValue(14); w.font_label.setValue(16); w.frame.setCurrentIndex(w.frame.findData('open'))
+    w.ticks_dir.setCurrentIndex(w.ticks_dir.findData('in')); w.minor_on.setChecked(True)
+    w.grid_mode.setCurrentIndex(w.grid_mode.findData('off')); w.comma.setChecked(True); w.redraw_now()
+    ax = w.spec_plot.ax
+    assert ax.xaxis.label.get_fontfamily()[0] == 'Times New Roman' and ax.xaxis.label.get_size() == 16
+    assert ax.get_xticklabels()[0].get_size() == 14
+    assert not ax.spines['top'].get_visible() and not ax.spines['right'].get_visible()
+    assert not any(gl.get_visible() for gl in ax.get_xgridlines())
+    w.spec_plot.draw()
+    assert any(',' in t.get_text() for t in ax.get_yticklabels())                  # 0,2 0,4 ...
+    path = str(tmp_path / 's.spvs'); session.save(w, path)
+    w2 = spectra_viewer.MainWindow(); session.load(w2, path)
+    assert w2.font_family.family() == 'Times New Roman' and w2.comma.isChecked()
+    w.close(); w2.close()

@@ -15,6 +15,7 @@ import sys
 
 import numpy as np
 from matplotlib import colors as matplotlib_colors
+from matplotlib import ticker
 from matplotlib.text import Text
 from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
@@ -124,6 +125,80 @@ class Section(QtWidgets.QWidget):
     def _toggled(self, on):
         self.head.setArrowType(QtCore.Qt.ArrowType.DownArrow if on else QtCore.Qt.ArrowType.RightArrow)
         self.body.setVisible(on)
+
+
+class FontBox(QtWidgets.QComboBox):
+    """The fonts installed (the usual journal ones first); keeps the name chosen even where it is not installed."""
+    FIRST = ('Arial', 'Helvetica', 'Calibri', 'Times New Roman', 'Cambria', 'Segoe UI', 'DejaVu Sans')
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        installed = QtGui.QFontDatabase.families()
+        self.addItems([f for f in self.FIRST if f in installed] or ['Arial'])
+        self.insertSeparator(self.count())
+        self.addItems([f for f in installed if f not in self.FIRST and not f.startswith('@')])
+        self.setMaxVisibleItems(20)
+
+    def family(self):
+        return self.currentText()
+
+    def set_family(self, name):
+        i = self.findText(name)
+        if i < 0:
+            self.insertItem(0, name); i = 0
+        self.setCurrentIndex(i)
+
+
+class CommaFormatter(ticker.ScalarFormatter):
+    """Axis numbers with a decimal comma: 0,5 (the offset / exponent text too)."""
+
+    def format_ticks(self, values):
+        return [s.replace('.', ',') for s in super().format_ticks(values)]
+
+    def __call__(self, x, pos=None):
+        return super().__call__(x, pos).replace('.', ',')
+
+    def get_offset(self):
+        return super().get_offset().replace('.', ',')
+
+
+def text_axes(c, st):
+    """Text & axes on a drawn canvas: font and sizes of everything, frame, tick direction, minor ticks, grid and the
+    decimal comma (st: MainWindow.text_style())."""
+    fam = [st['font'], 'DejaVu Sans']
+    for t in c.fig.findobj(Text):
+        t.set_fontfamily(fam)
+    for ax in c.panels:
+        twin = c.twins.get(ax)
+        for a in (ax, twin):
+            if a is None:
+                continue
+            a.tick_params(labelsize=st['tick'], direction=st['ticks'], which='both')
+            a.xaxis.label.set_size(st['label']); a.yaxis.label.set_size(st['label'])
+            for t in a.texts:                               # panel names, peak labels: with the numbers
+                t.set_fontsize(st['tick'] * 0.9)
+            if st['minor']:
+                a.minorticks_on()
+            else:
+                a.minorticks_off()
+            if st['comma']:
+                for axis in (a.xaxis, a.yaxis):
+                    if axis.get_scale() == 'linear' and isinstance(axis.get_major_formatter(), ticker.ScalarFormatter):
+                        axis.set_major_formatter(CommaFormatter())
+            leg = a.get_legend()
+            if leg is not None:
+                for t in leg.get_texts():
+                    t.set_fontsize(st['legend'])
+        open_ = st['frame'] == 'open'
+        ax.spines['top'].set_visible(not open_)
+        ax.spines['right'].set_visible(not open_ and twin is None)
+        ax.tick_params(top=not open_, right=not open_ and twin is None, which='both')
+        if twin is not None:
+            twin.spines['top'].set_visible(not open_)
+        if not st['grid']:
+            ax.grid(False)
+        elif not any(gl.get_visible() for gl in ax.get_xgridlines()):
+            ax.grid(True, color=theme.T['fig_grid'], lw=0.6)
 
 
 def set_aspect(c, aspect):
@@ -487,6 +562,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self.aspect_combo.setToolTip('The shape of the plot: height / width (also View > Plot proportions)')
         self.aspect_combo.activated.connect(lambda i: self.set_aspect(self.aspect_combo.itemData(i)))
         self.col_map.currentIndexChanged.connect(lambda *_: self.redraw())
+        # text and axes (the Spectra and the Kinetics plots)
+        self.font_family = FontBox(); self.font_family.set_family('Arial')
+        self.font_family.setToolTip('The font of the plots (axes, numbers, legend, labels)')
+        self.font_tick = spin(5, 30, 10, 0.5, 1, ' pt', 80); self.font_tick.setToolTip('Size of the axis numbers')
+        self.font_label = spin(5, 36, 11, 0.5, 1, ' pt', 80); self.font_label.setToolTip('Size of the axis titles')
+        self.font_legend = spin(5, 30, 9, 0.5, 1, ' pt', 80); self.font_legend.setToolTip('Size of the legend text')
+        self.frame = QtWidgets.QComboBox()
+        for k_, t_ in (('auto', 'Automatic (open in paper style)'), ('box', 'Full box'), ('open', 'Open (left and bottom)')):
+            self.frame.addItem(t_, k_)
+        self.ticks_dir = QtWidgets.QComboBox()
+        for k_, t_ in (('out', 'Out'), ('in', 'In'), ('inout', 'Across')):
+            self.ticks_dir.addItem(t_, k_)
+        self.ticks_dir.setToolTip('Which way the tick marks point')
+        self.minor_on = QtWidgets.QCheckBox('Minor ticks')
+        self.grid_mode = QtWidgets.QComboBox()
+        for k_, t_ in (('auto', 'Automatic (none in paper style)'), ('on', 'On'), ('off', 'Off')):
+            self.grid_mode.addItem(t_, k_)
+        self.comma = QtWidgets.QCheckBox('Decimal comma (0,5)')
+        self.comma.setToolTip('Numbers on the axes with a comma, as in Portuguese (Origin in pt-BR)')
+        for wdg in (self.font_tick, self.font_label, self.font_legend):
+            wdg.valueChanged.connect(lambda *_: self.redraw())
+        for wdg in (self.font_family, self.frame, self.ticks_dir, self.grid_mode):
+            wdg.currentIndexChanged.connect(lambda *_: self.redraw())
+        for wdg in (self.minor_on, self.comma):
+            wdg.toggled.connect(lambda *_: self.redraw())
         self.col_rev.toggled.connect(lambda *_: self.redraw())
         self.line_w.valueChanged.connect(lambda *_: self.redraw())
 
@@ -499,6 +599,10 @@ class MainWindow(QtWidgets.QMainWindow):
                                ('', self.legend_on), ('', self.mask_over)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
+            ('Text & axes', True, [('Font', self.font_family), ('Numbers', self.font_tick),
+                                   ('Axis titles', self.font_label), ('Legend', self.font_legend),
+                                   ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
+                                   ('Grid', self.grid_mode), ('', self.comma)]),
             ('Peaks', False, [('', self.peaks_on), ('Prominence', self.prom_pct),
                               ('Search in', pair(self.peak_lo, self.peak_hi)), ('', self.iso_on)]),
             ('Baseline & subtract', False, [('Baseline', self.base_mode), ('λ₁', self.zero_wl), ('λ₂', self.zero_wl2),
@@ -1277,6 +1381,7 @@ class MainWindow(QtWidgets.QMainWindow):
             paper_axes(c, invert=opts.deriv == 2)
         if traces:
             set_aspect(c, self.plot_aspect())
+            text_axes(c, self.text_style())
         c.draw_idle()
         if canvas is None:
             self._fill_peak_table(rows)
@@ -1494,6 +1599,17 @@ class MainWindow(QtWidgets.QMainWindow):
                     g = 0.75 * (1 - j / max(n - 2, 1))  # share of the background: light (early) to full (late)
                     out[id(t)] = (matplotlib_colors.to_hex(fg + (bg - fg) * g), 0.6 if n > 8 else 0.9, 2)
         return out
+
+    def text_style(self):
+        """Text & axes, resolved: font, sizes, frame ('box' / 'open'), ticks, minor, grid (bool), comma."""
+        paper = self.paper()
+        frame = self.frame.currentData()
+        grid = self.grid_mode.currentData()
+        return dict(font=self.font_family.family(), tick=self.font_tick.value(),
+                    label=self.font_label.value(), legend=self.font_legend.value(),
+                    frame=('open' if paper else 'box') if frame == 'auto' else frame,
+                    ticks=self.ticks_dir.currentData(), minor=self.minor_on.isChecked(),
+                    grid=(not paper) if grid == 'auto' else grid == 'on', comma=self.comma.isChecked())
 
     def _scheme_colours(self, data):
         """{id(trace): colour} from Lines & colours > Colours: a gradient (or distinct colours) over the spectra of
@@ -1772,6 +1888,8 @@ class MainWindow(QtWidgets.QMainWindow):
             paper_axes(c, invert=self.options().deriv == 2)
         if (timed or cols) and ax_res is None:              # with residuals under it: the two fill the area together
             set_aspect(c, self.plot_aspect())
+        if timed or cols:
+            text_axes(c, self.text_style())
         c.draw_idle()
         if canvas is None:
             self._fill_kin_table(*self.kinetics_table(rows, wls, cols))
@@ -2094,7 +2212,8 @@ class MainWindow(QtWidgets.QMainWindow):
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
                 'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit',
-                'col_map', 'col_rev', 'line_w')
+                'col_map', 'col_rev', 'line_w', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
         s = theme.settings()
@@ -2109,7 +2228,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 continue
             w = getattr(self, name)
             try:
-                if isinstance(w, QtWidgets.QComboBox):
+                if isinstance(w, FontBox):
+                    w.set_family(str(v))
+                elif isinstance(w, QtWidgets.QComboBox):
                     w.setCurrentIndex(int(v))
                 elif isinstance(w, QtWidgets.QCheckBox):
                     w.setChecked(str(v).lower() in ('true', '1'))
@@ -2127,7 +2248,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue('options/variable', list(self.k_var.state())); s.setValue('options/fit', list(self.k_fit.state()))
         for name in self.SETTINGS:
             w = getattr(self, name)
-            v = (w.currentIndex() if isinstance(w, QtWidgets.QComboBox) else w.isChecked() if isinstance(w, QtWidgets.QCheckBox)
+            v = (w.family() if isinstance(w, FontBox)
+                 else w.currentIndex() if isinstance(w, QtWidgets.QComboBox) else w.isChecked() if isinstance(w, QtWidgets.QCheckBox)
                  else w.text() if isinstance(w, QtWidgets.QLineEdit) else w.value())
             s.setValue(f'options/{name}', v)
 
@@ -2233,7 +2355,8 @@ the wavelength slider below; the settings on the right in fold-up sections (Disp
 Baseline &amp; subtract, Normalise, Smoothing &amp; derivative - click a title to open or close it; drag the bar
 between plot and settings to resize). <b>Lines &amp; colours</b>: each spectrum its own colour (double-click it in
 the list, right-click &gt; Colour…, or the button), or a gradient / distinct colours over each plot's spectra in
-series order; Reverse; line width.
+series order; Reverse; line width. <b>Text &amp; axes</b> (Spectra and Kinetics plots): font, size of the numbers,
+the axis titles and the legend, frame (full box / open), ticks out / in / across, minor ticks, grid, decimal comma.
 <br><br><b>Plot proportions</b> (View menu, or Plot shape): the Spectra and Kinetics plots fill
 their area, or keep a shape - like the paper (0.84), 4:3, 3:2, 16:9, square, or a height / width you type (Custom…);
 the figure editor and the report use it too.

@@ -18,6 +18,8 @@ MAP = ('cmap', 'scale', 'between', 'minus_first', 'contours')
 
 
 def value_of(w):
+    if hasattr(w, 'set_family'):                           # the font list: by name
+        return w.family()
     if isinstance(w, QtWidgets.QComboBox):
         return w.currentIndex()
     if isinstance(w, QtWidgets.QCheckBox):
@@ -29,7 +31,9 @@ def value_of(w):
 
 def set_value(w, v):
     try:
-        if isinstance(w, QtWidgets.QComboBox):
+        if hasattr(w, 'set_family'):
+            w.set_family(str(v))
+        elif isinstance(w, QtWidgets.QComboBox):
             w.setCurrentIndex(int(v))
         elif isinstance(w, QtWidgets.QCheckBox):
             w.setChecked(bool(v))

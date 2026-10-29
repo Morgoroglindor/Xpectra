@@ -1,5 +1,6 @@
-Spectra viewer - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW), fluorescence (Cary Eclipse:
-.FBSW, .FDSW), the .csv the instruments export, and kinetics tables. (Called "UV viewer" up to version 0.2.)
+Spectra viewer - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW, scanning kinetics .BSK),
+fluorescence (Cary Eclipse: .FBSW, .FDSW), the .csv the instruments export, and kinetics tables. (Called "UV viewer" up
+to version 0.2.)
 
 Run from source:   pip install -r requirements.txt  ;  python spectra_viewer.py [file.DSW | file.FBSW | folder ...]
 Windows installer: double-click BUILD_INSTALLER.bat; it creates installer_output\SpectraViewer_Setup.exe
@@ -32,7 +33,17 @@ The file format (no documentation; worked out from the files and checked against
   blanks ("Cell1 Blank") together, often as .BSW. The .csv export holds only the samples.
   The Cary Eclipse (fluorescence) writes the same container; its text says "Data mode  Fluorescence", "Scan mode
   Emission", "Ex. Wavelength (nm)", the slits. Checked: 110 Cary 50 scans (2026-09) and 46 Eclipse scans (2026-10).
-  The reader finds each run of evenly stepping (x, y) pairs that is followed by a name; the headers are not decoded.
+  Scanning kinetics (.BSK, "Scanning Kinetics" software) uses it too: every cycle scans each cell (Sample1_1,
+  Sample2_1, Sample1_2, ...: cell_cycle), and each scan's text ends with "[Time] , 3.000" - minutes since the start of
+  the run, more precise than the collection clock (whole seconds, the same for the cells of a cycle). Stored with
+  them: the run's baselines (Blank1, Blank2, ... - or named after the solvent, e.g. MeOH: spectra without a [Time])
+  and time traces made in the software (Sample1_1_534.90_1: absorbance at 534.90 nm against time, from t = 0).
+  The reader makes the scans spectra (time variable "kinetics run", one series per cell), the baselines blanks
+  (hidden), and the time traces kinetics columns (Kinetics tab). Checked: 12 .BSK files of 2026-02/03 (up to 490
+  scans) against their CSV exports. A .BSK saved before the run ended lacks the last cycles its CSV export has.
+  The reader finds each run of evenly stepping (x, y) pairs that is followed by a name, and extends it back over
+  earlier pairs with the same step (a time trace starting at 0); the headers are not decoded. It searches a few kB
+  after each scan first (a 490-scan file opens in under a second).
 
 Using it
   Open: Ctrl+O (files), Ctrl+Shift+O (a folder: its Cary files, and the .csv files that are not just the export of one

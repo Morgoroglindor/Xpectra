@@ -29,8 +29,8 @@ from series_widgets import FitControls, SeriesPlot, VariablePicker
 from version import __version__
 
 APP_NAME = 'Spectra viewer'
-FILTER = ('Cary UV-vis and fluorescence files, CSV tables (*.dsw *.DSW *.bsw *.BSW *.fbsw *.FBSW *.fdsw *.FDSW '
-          '*.csv *.CSV);;All files (*)')
+FILTER = ('Cary UV-vis and fluorescence files, CSV tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
+          '*.fdsw *.FDSW *.csv *.CSV);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
@@ -402,7 +402,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tl.addLayout(crow)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
         self.peak_table.setHorizontalHeaderLabels(PEAK_HEADER)
-        self.peak_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.peak_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
         self.peak_table.horizontalHeader().setStretchLastSection(True)
         self.peak_table.verticalHeader().setVisible(False)
         self.peak_table.setAlternatingRowColors(True)
@@ -469,7 +469,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.kin_table.verticalHeader().setVisible(False)
         self.kin_table.setAlternatingRowColors(True)
         self.kin_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.kin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.kin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
         self.kin_table.horizontalHeader().setStretchLastSection(True)
         vs.addWidget(self.kin_table)
         vs.setSizes([520, 260])
@@ -707,11 +707,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if obj is None:
             self.details.setPlainText(''); return
         if isinstance(obj, cary_reader.Column):
-            f = next((f for f in self.files if obj in f.entries), None)
+            f = next((f for f in self.files if any(e is obj for e in f.entries)), None)   # identity: arrays inside
             head = [f'{obj.file_name}  ·  kinetics table, column {obj.index + 1}: {obj.name}', obj.path,
                     f'{len(obj.x)} rows, {np.nanmin(obj.x):g} – {np.nanmax(obj.x):g} min ({obj.time_header})'
                     + ('; drawn on the nm axis' if obj.is_wavelength else ''), '']
-            self.details.setPlainText('\n'.join(head + (f.rows if f else [])))
+            self.details.setPlainText('\n'.join(head + (getattr(f, 'rows', None) or obj.lines)))
             return
         x = obj.x
         head = [f'{obj.file_name}  ·  spectrum {obj.index + 1}: {obj.name}  ·  {obj.describe}', obj.path,
@@ -1005,7 +1005,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _fill_peak_table(self, rows):
         tb = self.peak_table
+        with _filling(tb):
+            self._peak_rows_into(tb, rows)
+        self._peak_rows = rows
+
+    def _peak_rows_into(self, tb, rows):
         tb.setRowCount(len(rows))
+        swatches = {}                                       # one icon per colour, not per row
         for r, (t, (lwl, la), at, pk) in enumerate(rows):
             dec = 1 if t.kind == 'fluorescence' else 4
             vals = [t.label, t.describe, f'{lwl:.1f}' if lwl == lwl else '', f'{la:.{dec}f}' if la == la else '',
@@ -1013,13 +1019,13 @@ class MainWindow(QtWidgets.QMainWindow):
             for col, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(v)
                 if col == 0:
-                    item.setIcon(swatch(self.colors.get(id(t), COLORS[0])))
+                    c = self.colors.get(id(t), COLORS[0])
+                    item.setIcon(swatches.setdefault(c, swatch(c)))
                 elif col > 1:
                     item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 tb.setItem(r, col, item)
         hdr = f'Value at cursor ({self.cursor_wl:.1f} nm)' if self.cursor_wl is not None else 'Value at cursor'
         tb.setHorizontalHeaderItem(4, QtWidgets.QTableWidgetItem(hdr))
-        self._peak_rows = rows
 
     def k_interval(self):
         """(from, to) of the Kinetics x interval; None where empty."""
@@ -1142,17 +1148,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _fill_kin_table(self, header, rows):
         tb = self.kin_table
-        tb.setColumnCount(len(header))
-        tb.setHorizontalHeaderLabels(header)
-        tb.setRowCount(len(rows))
-        for r, cells in enumerate(rows):
-            for col, v in enumerate(cells):
-                if isinstance(v, float):
-                    v = '' if v != v else f'{v:.2f}' if col == 4 else f'{v:.4f}'
-                item = QtWidgets.QTableWidgetItem('' if v is None else str(v))
-                if col >= 4:
-                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
-                tb.setItem(r, col, item)
+        with _filling(tb):
+            tb.setColumnCount(len(header))
+            tb.setHorizontalHeaderLabels(header)
+            tb.setRowCount(len(rows))
+            for r, cells in enumerate(rows):
+                for col, v in enumerate(cells):
+                    if isinstance(v, float):
+                        v = '' if v != v else f'{v:.2f}' if col == 4 else f'{v:.4f}'
+                    item = QtWidgets.QTableWidgetItem('' if v is None else str(v))
+                    if col >= 4:
+                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                    tb.setItem(r, col, item)
 
     # ------------------------------------------------------------------------------------------ export
     def _ask_save(self, title, name, filt):
@@ -1351,8 +1358,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.open_paths(paths)
 
 
-HELP = f"""<b>{APP_NAME} {__version__}</b> - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW), fluorescence
-(Cary Eclipse: .FBSW, .FDSW), the CSV the instruments export, and kinetics tables (CSV: time, values).<br><br>
+HELP = f"""<b>{APP_NAME} {__version__}</b> - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW, scanning
+kinetics .BSK), fluorescence (Cary Eclipse: .FBSW, .FDSW), the CSV the instruments export, and kinetics tables (CSV:
+time, values).<br><br>
+<b>Scanning kinetics (.BSK)</b>: every scan of every cell is listed (Sample1_1, Sample2_1, …); each cell is its own
+series, against the run time stored with each scan (x: "Time - automatic" or "kinetics run"). The run's baselines are
+hidden like cell blanks; time traces made in the Cary software (absorbance against time) appear in the Kinetics tab.
+<br><br>
 <b>Open</b>: Ctrl+O (files), Ctrl+Shift+O (every .DSW of a folder), File &gt; Open recent, or drop files / folders on the
 window. Ctrl+PgUp / Ctrl+PgDn replace the selected file by the previous / next one of its folder.<br><br>
 <b>List</b>: tick the spectra to show; a file with several scans lists each one. Double-click the colour to change it.
@@ -1417,6 +1429,24 @@ def add_recent(path):
     path = os.path.abspath(path)
     lst = [p for p in recent_files() if os.path.normcase(p) != os.path.normcase(path)]
     theme.settings().setValue('recent', [path] + lst[:7])
+
+
+class _filling:
+    """Fill a QTableWidget fast: with "resize to contents" columns Qt measures every column at each setItem (a .BSK
+    with 485 scans took 28 s); here the columns are sized once, at the end."""
+
+    def __init__(self, tb):
+        self.tb, self.head = tb, tb.horizontalHeader()
+
+    def __enter__(self):
+        self.tb.setUpdatesEnabled(False)
+        self.head.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
+
+    def __exit__(self, *exc):
+        self.tb.resizeColumnsToContents()
+        self.head.setStretchLastSection(True)
+        self.tb.setUpdatesEnabled(True)
+        return False
 
 
 def _runs(x, m):

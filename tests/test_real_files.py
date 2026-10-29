@@ -1,5 +1,5 @@
-"""Real Cary files: SPV_SAMPLES names a folder of .DSW / .BSW / .FBSW files (the CSV the instrument exported next to a scan
-is used as the reference when it is there). Skipped without it."""
+"""Real Cary files: SPV_SAMPLES names a folder of .DSW / .BSW / .BSK / .FBSW files (the CSV the instrument exported next
+to a scan is used as the reference when it is there). Skipped without it."""
 import csv
 import glob
 import os
@@ -26,14 +26,24 @@ def test_matches_the_instrument_csv(path):
         rows = list(csv.reader(fh))
     names = [c for c in rows[0][::2] if c]
     by_name = {t.name: t for t in f.traces}
-    assert set(names) <= set(by_name)                       # the export leaves out the cell blanks of multi-cell runs
+    # the export leaves out the cell blanks of multi-cell runs and the baselines of a kinetics run; a .BSK saved before
+    # the run ended lacks its last cycles, which the export (written at the end) has
     assert all(t.is_blank for t in f.traces if t.name not in names)
+    if not path.lower().endswith('.bsk'):
+        assert set(names) <= set(by_name)
     data = [r for r in rows[2:] if r and r[0][:1].isdigit()]
+    compared = 0
     for k, name in enumerate(names):
-        t = by_name[name]
+        t = by_name.get(name)
+        if t is None:
+            continue
         col = np.array([[float(r[2 * k]), float(r[2 * k + 1])] for r in data if len(r) > 2 * k + 1 and r[2 * k]])
         assert len(col) == len(t.x)
         assert np.allclose(col[:, 0], t.x, atol=1e-4) and np.allclose(col[:, 1], t.y, atol=1e-6)
+        compared += 1
+    assert compared or all(t.is_blank for t in f.traces)
     csv_file = cary_reader.read(ref)
-    assert [t.name for t in csv_file.traces] == names
-    assert csv_file.traces[0].collected == by_name[names[0]].collected     # by name: the export is of the last scan of that name
+    assert len(csv_file.traces) + len(csv_file.columns) == len(names)
+    first = by_name.get(csv_file.traces[0].name)
+    if first is not None:                                   # by name: the export is of the last scan of that name
+        assert csv_file.traces[0].collected == first.collected

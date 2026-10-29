@@ -259,7 +259,7 @@ def time_from_name(name):
 
 
 _T_SCAN = re.compile(r'_(\d+(?:[.,]\d+)?)$')
-_SERIES = re.compile(r'[_\s-]*\d+(?:[.,]\d+)?$')
+_SERIES = re.compile(r'[_\s-]+\d+(?:[.,]\d+)?$')         # '_12' or ' 12' (not the 3 of K2CO3)
 
 
 def time_from_scan_name(name):
@@ -270,23 +270,27 @@ def time_from_scan_name(name):
 
 
 def series_key(name):
-    """The series a scan belongs to: its name without a trailing number ('controle_50' -> 'controle')."""
+    """The series a scan belongs to: its name without a trailing number after a separator ('controle_50' ->
+    'controle', 'Sample2_14' -> 'Sample2'; 'MeOH_K2CO3' stays)."""
     return _SERIES.sub('', name.strip()) or name.strip()
 
 
 def series_names(traces):
-    """Kinetics series: one per series_key when a key comes back in several files (multi-cell runs save 'reacao' and
-    'controle' in every file), else one series ([None]) for everything."""
-    files = {}
+    """Kinetics series: one per series_key when there are several keys and a key comes back (multi-cell runs save
+    'reacao' and 'controle' in every file; a scanning-kinetics .BSK holds Sample1_1, Sample2_1, Sample1_2, ... - one
+    series per cell), else one series ([None]) for everything."""
+    count = {}
     for t in traces:
-        files.setdefault(series_key(t.name), set()).add(t.path)
-    if len(files) > 1 and any(len(p) > 1 for p in files.values()):
-        return list(files)                                  # in order of first appearance
+        k = series_key(t.name)
+        count[k] = count.get(k, 0) + 1
+    if len(count) > 1 and any(n > 1 for n in count.values()):
+        return list(count)                                  # in order of first appearance
     return [None]
 
 
 # The series variable: what each scan of a series is plotted against (the Kinetics tab, the side plot, the map).
-VARIABLES = (('auto', 'Time - automatic'), ('name', 'Time - file name (…_t30min)'),
+VARIABLES = (('auto', 'Time - automatic'), ('run', 'Time - kinetics run (.BSK [Time])'),
+             ('name', 'Time - file name (…_t30min)'),
              ('scan', 'Time - scan name (controle_50), else file name'), ('clock', 'Time - collection time'),
              ('ph', 'pH - file name (…_pH7)'), ('ex', 'Excitation wavelength'), ('em', 'Emission wavelength'),
              ('custom', 'Number after a text (type it)'), ('order', 'Order in the list'))
@@ -312,6 +316,8 @@ def series_x(trace, source='name', first=None, key=''):
     instrument's text (fluorescence), 'custom': the number after `key` in the file name (else the scan name).
     'auto' and 'order' are settled by series() over the whole set."""
     stem = os.path.splitext(os.path.basename(trace.path or trace.name))[0]
+    if source == 'run':
+        return getattr(trace, 'elapsed', None)
     if source == 'scan':
         t = time_from_scan_name(trace.name)
         return t if t is not None else time_from_name(trace.path or trace.name)
@@ -338,8 +344,11 @@ def scan_time(trace, first=None, source='name'):
 
 
 def resolve_source(traces, source):
-    """'auto': the file names when any of them holds a time, else the clock."""
+    """'auto': the run time of scanning kinetics (.BSK) when the scans have one, else the file names when any of them
+    holds a time, else the clock."""
     if source == 'auto':
+        if any(getattr(t, 'elapsed', None) is not None for t in traces):
+            return 'run'
         return 'name' if any(time_from_name(t.path or t.name) is not None for t in traces) else 'clock'
     return source
 

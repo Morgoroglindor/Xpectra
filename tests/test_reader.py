@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import cary_reader
+import fitting
 import spectra
 from conftest import spectrum
 
@@ -47,7 +48,8 @@ def test_control_on_its_own_clock(dsw_file):
                                       [('reacao', *spectrum(), '9/23/2026 10:00:00 AM'),
                                        (f'controle_{c}', *spectrum(), '9/23/2026 10:00:00 AM')]))
         traces += f.traces
-    assert spectra.series_key('controle_50') == 'controle' and spectra.series_key('sample7') == 'sample'
+    assert spectra.series_key('controle_50') == 'controle' and spectra.series_key('sample7') == 'sample7'
+    assert spectra.series_key('MeOH_K2CO3') == 'MeOH_K2CO3' and spectra.series_key('Sample2_14') == 'Sample2'
     rows = spectra.kinetics(traces, [450.0], spectra.Options(), 'scan')
     assert [(r[3], r[1]) for r in rows] == [('reacao', 90), ('reacao', 100), ('controle', 40), ('controle', 50)]
     rows = spectra.kinetics(traces, [450.0], spectra.Options(), 'name')
@@ -159,3 +161,46 @@ def test_fluorescence_scan(fbsw_file):
     assert spectra.lambda_max(x, y, 250, 900)[0] == pytest.approx(570, abs=1)   # not the scatter at 475 or 888
     rx, ry = spectra.processed(t, spectra.Options(mask_over=False))
     assert spectra.lambda_max(rx, ry, 250, 900)[0] < 480
+
+
+def _bsk(tmp_path):
+    """A scanning-kinetics run like the Cary's .BSK: two cells scanned each cycle ('[Time]' in minutes), a time
+    trace at 535 nm made from cell 1 (absorbance against time, starting at 0), and the baselines."""
+    import struct
+    from conftest import _s
+    b = bytearray(b'\x11Varian UV-VIS-NIR' + b'\0' * 45 + b'\x0f\0\0\0TContinuumStore')
+
+    def scan(name, x, y, lines):
+        nonlocal b
+        b += b'\x95' * 37 + struct.pack('<4i', 110550, 720, 0, 0)
+        b += np.column_stack([x, y]).astype('<f4').tobytes() + _s(name)
+        for line in ['Collection Time: 3/4/2026 12:25:33 PM', 'Parameter List :', f'{"Instrument":<34}Cary 50',
+                     f'{"Ordinate mode":<34}Abs'] + lines:
+            b += _s(line)
+        b += b'\xff\xff\xff\xff\0\0\0\0'
+    for k, t in enumerate((0.0, 5.0, 10.0, 15.0), 1):
+        for cell, rate in ((1, 0.05), (2, 0.0)):
+            scan(f'Sample{cell}_{k}', *spectrum(535, 0.8 * np.exp(-rate * t) + 0.1), [f'[Time] , {t + 0.15 * (cell - 1):.3f}'])
+    tt = np.arange(0, 100.0, 5.0)                                # real ones have 18+ points
+    scan('Sample1_1_535.00_1', tt, 0.8 * np.exp(-0.05 * tt) + 0.1, [])
+    scan('Blank1', *spectrum(535, 0.0), [])
+    p = tmp_path / 'run.BSK'
+    p.write_bytes(bytes(b))
+    return str(p)
+
+
+def test_scanning_kinetics_bsk(tmp_path):
+    f = cary_reader.read(_bsk(tmp_path))
+    assert [t.name for t in f.traces][:3] == ['Sample1_1', 'Sample2_1', 'Sample1_2']
+    assert f.traces[1].elapsed == pytest.approx(0.15) and f.traces[2].elapsed == 5.0
+    assert [t.name for t in f.traces if t.is_blank] == ['Blank1']
+    (col,) = f.columns                                           # the time trace: a kinetics column, from t = 0
+    assert col.name == "Sample1_1 at 535 nm" and col.x[0] == 0 and len(col.x) == 20
+    scans = [t for t in f.traces if not t.is_blank]
+    assert spectra.series_names(scans) == ['Sample1', 'Sample2']  # one series per cell, all in one file
+    assert spectra.resolve_source(scans, 'auto') == 'run'
+    rows = spectra.kinetics(scans, [535.0], spectra.Options(), 'auto')
+    s1 = [(r[1], round(r[2][0], 3)) for r in rows if r[3] == 'Sample1']
+    assert s1[0] == (0.0, 0.902) and s1[-1][0] == 15.0
+    r = fitting.fit('exp1', [x for x, _ in s1], [y for _, y in s1])
+    assert r.params['k'][0] == pytest.approx(0.05, rel=0.01)

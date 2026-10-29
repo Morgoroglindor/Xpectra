@@ -3,7 +3,7 @@
 #define AppName "Spectra viewer"
 ; the version comes from version.py (BUILD_INSTALLER.bat passes /DAppVersion=...); this is only the fallback
 #ifndef AppVersion
-#define AppVersion "0.4.1"
+#define AppVersion "0.5.0"
 #endif
 #define AppExe "SpectraViewer.exe"
 
@@ -36,7 +36,7 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "assoc"; Description: "Open Cary .DSW / .BSW / .FBSW / .FDSW files with Spectra viewer when double-clicked"; GroupDescription: "File types:"
+Name: "assoc"; Description: "Open Cary .DSW / .BSW / .BSK / .FBSW / .FDSW files with Spectra viewer when double-clicked"; GroupDescription: "File types:"
 
 [Files]
 Source: "dist\SpectraViewer\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -63,6 +63,10 @@ Root: HKA; Subkey: "Software\Classes\.fdsw\OpenWithProgids"; ValueType: string; 
 Root: HKA; Subkey: "Software\Classes\SpectraViewer.fdsw"; ValueType: string; ValueData: "Cary Eclipse scan file"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\SpectraViewer.fdsw\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\SpectraViewer.fdsw\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.bsk\OpenWithProgids"; ValueType: string; ValueName: "SpectraViewer.bsk"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\SpectraViewer.bsk"; ValueType: string; ValueData: "Cary scanning kinetics file"; Flags: uninsdeletekey; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\SpectraViewer.bsk\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\SpectraViewer.bsk\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: assoc
 ; what "UV viewer" 0.1-0.2 registered, removed on install
 Root: HKA; Subkey: "Software\Classes\.dsw\OpenWithProgids"; ValueType: none; ValueName: "UVViewer.dsw"; Flags: deletevalue
 Root: HKA; Subkey: "Software\Classes\UVViewer.dsw"; ValueType: none; Flags: deletekey

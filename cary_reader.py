@@ -1,7 +1,9 @@
 """
-cary_reader.py - reads Varian / Agilent Cary scan files - UV-vis (Cary 50 etc.: .DSW data, .BSW baseline) and
-fluorescence (Cary Eclipse: .FBSW, .FDSW) -, the instruments' CSV export, and plain CSV tables: spectra (first column
-wavelength) or kinetics (first column time, e.g. tempo_min,abs_maxima,...).
+cary_reader.py - reads Varian / Agilent Cary scan files - UV-vis (Cary 50 etc.: .DSW data, .BSW baseline,
+.BSK scanning kinetics) and fluorescence (Cary Eclipse: .FBSW, .FDSW) -, the instruments' CSV export, and plain CSV
+tables: spectra (first column wavelength) or kinetics (first column time, e.g. tempo_min,abs_maxima,...).
+A scanning-kinetics .BSK holds the repeated scans of each cell (Sample1_1, Sample2_1, Sample1_2, ...), each with its
+time in the run ('[Time] , 3.000' minutes: Trace.elapsed), and the run's baselines (Blank1, Blank2, ...).
 
     f = cary_reader.read('sample.DSW')      # CaryFile: f.traces is a list of Trace
     t = f.traces[0]; t.name, t.x, t.y, t.info['Instrument'], t.collected
@@ -20,6 +22,7 @@ its CSV exports too. Trace.kind is 'absorbance' or 'fluorescence'.
 """
 import csv
 import datetime as _dt
+import math
 import os
 import re
 import struct
@@ -27,10 +30,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-EXTENSIONS = ('.dsw', '.bsw', '.fbsw', '.fdsw', '.csv')       # what the viewer offers to open
-BINARY = ('.dsw', '.bsw', '.fbsw', '.fdsw')
+EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv')   # what the viewer offers to open
+BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw')
 MAGIC = b'Varian UV'
-_BLANK = re.compile(r'(cell\s*\d+\s+)?blank', re.I)
+_BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
 MIN_POINTS = 10                                             # shorter float runs are header values, not a scan
 
 
@@ -44,6 +47,15 @@ class Trace:
     path: str = ''
     index: int = 0                                          # position in its file
     count: int = 1                                          # spectra in its file
+    baseline: bool = False                                  # set by read() for the baselines of a .BSK run
+
+    @property
+    def elapsed(self):
+        """Minutes since the start of a scanning-kinetics run ('[Time] , 3.000' in a .BSK), or None."""
+        try:
+            return float(self.info.get('[Time]', '').replace(',', '.'))
+        except ValueError:
+            return None
 
     @property
     def collected(self):
@@ -52,8 +64,9 @@ class Trace:
 
     @property
     def is_blank(self):
-        """A cell blank the instrument stores with multi-cell scans ('Cell1 Blank', 'Cell2 Blank')."""
-        return bool(_BLANK.fullmatch(self.name.strip()))
+        """A blank / baseline: the cell blanks of multi-cell scans ('Cell1 Blank'), the baselines of a scanning-
+        kinetics run ('Blank2', or a scan without a run time such as 'MeOH': self.baseline)."""
+        return self.baseline or bool(_BLANK.fullmatch(self.name.strip()))
 
     @property
     def kind(self):
@@ -96,7 +109,7 @@ class Trace:
     def y_label(self):
         if self.kind == 'fluorescence':
             return 'Intensity (a.u.)'
-        return self.info.get('Y Mode', 'Abs')
+        return self.info.get('Y Mode') or self.info.get('Ordinate mode') or 'Abs'
 
     @property
     def describe(self):
@@ -129,11 +142,12 @@ class Trace:
 @dataclass
 class CaryFile:
     path: str
-    traces: list
+    traces: list                                            # the spectra
+    columns: list = field(default_factory=list)             # time traces stored with them (.BSK): Column
 
     @property
     def entries(self):
-        return self.traces
+        return self.traces + self.columns
 
 
 @dataclass
@@ -146,6 +160,7 @@ class Column:
     index: int = 0
     count: int = 1
     time_header: str = ''                                   # the time column's header: 'tempo_min'
+    lines: list = field(default_factory=list)               # text stored with it (a .BSK time trace)
 
     is_blank = False
 
@@ -192,10 +207,34 @@ def read(path):
             traces = parse_binary(fh.read())
     if not traces:
         raise ValueError(f'No spectra found in {os.path.basename(path)}')
+    for t in traces:
+        t.info = parse_info(t.lines) if t.lines else (t.info or {})
+        rt = _run_time(t.lines)                             # '[Time] , 3.000' of a scanning-kinetics scan
+        if rt is not None:
+            t.info['[Time]'] = rt
+    columns = []
+    if any(t.elapsed is not None for t in traces):          # a scanning-kinetics run: sort out what is not a scan
+        spectra_, columns = [], []
+        for t in traces:
+            if t.elapsed is not None:
+                spectra_.append(t)
+                continue
+            m = _TIME_TRACE.search(t.name)
+            if m and len(t.x) > 1 and t.x[0] < t.x[-1] and abs(t.x[0]) < 1e-6 + float(np.median(np.diff(t.x))) * 50:
+                columns.append(Column(f'{t.name[:m.start()]} at {float(m.group(1)):g} nm', t.x.copy(), t.y.copy(),
+                                      path, len(columns), 0, 'Time (min)', t.lines))
+            else:
+                t.baseline = True                           # a spectrum without a run time: the run's baseline
+                spectra_.append(t)
+        traces = spectra_
+        for k in columns:
+            k.count = len(columns)
     for i, t in enumerate(traces):
         t.path, t.index, t.count = path, i, len(traces)
-        t.info = parse_info(t.lines) if t.lines else (t.info or {})
-    return CaryFile(path, traces)
+    return CaryFile(path, traces, columns)
+
+
+_TIME_TRACE = re.compile(r'_(\d{3,4}(?:\.\d+)?)_\d+$')   # 'Sample1_1_534.90_1': absorbance at 534.90 nm against time
 
 
 # ------------------------------------------------------------------------------------------------ binary .DSW / .BSW
@@ -207,7 +246,7 @@ def parse_binary(b):
         found = _next_run(b, pos)
         if found is None:
             return traces
-        start, n = found
+        start, n = _extend_back(b, *found, pos)
         xy = np.frombuffer(b, '<f4', 2 * n, start).reshape(n, 2).astype(float)
         p = start + 8 * n
         name, p = _string(b, p)
@@ -221,13 +260,26 @@ def parse_binary(b):
         pos = p
 
 
+WINDOWS = (16384, 262144, None)                             # bytes searched after a scan before looking further
+
+
 def _next_run(b, pos):
     """(offset, points) of the next run of >= MIN_POINTS (x, y) float32 pairs from pos whose x steps evenly in one
-    direction and that is followed by a name; None when there is none."""
+    direction and that is followed by a name; None when there is none. The next scan usually starts within a few
+    kB, so a small window is searched first (a scanning-kinetics .BSK holds hundreds of scans)."""
+    for size in WINDOWS:
+        end = len(b) if size is None else min(len(b), pos + size)
+        found = _search(b, pos, end)
+        if found is not None or end >= len(b):
+            return found
+    return None
+
+
+def _search(b, pos, end):
     best = None
     for phase in range(4):                                  # the points may start at any byte: try the 4 alignments
         first = pos + ((phase - pos) % 4)
-        cnt = (len(b) - first) // 4
+        cnt = (end - first) // 4
         if cnt < 2 * MIN_POINTS:
             continue
         with np.errstate(invalid='ignore', over='ignore'):
@@ -241,10 +293,32 @@ def _next_run(b, pos):
             if best is not None and off >= best[0]:
                 break
             n = _run_length(f, i)
+            if i + 2 * n + 3 >= len(f) and end < len(b):    # the run reaches the window's end: measure it in full
+                with np.errstate(invalid='ignore', over='ignore'):
+                    g = np.frombuffer(b, '<f4', (len(b) - off) // 4, off).astype(float)
+                n = _run_length(g, 0)
             if n >= MIN_POINTS and _string(b, off + 8 * n)[0] is not None:
                 best = (off, n)
                 break
     return best
+
+
+def _extend_back(b, start, n, pos):
+    """Pairs just before a found run that continue its step: a time trace starting at 0 (the run search skips x
+    near 0, which never starts a wavelength scan)."""
+    if n < 2:
+        return start, n
+    x1, x2 = struct.unpack_from('<f', b, start)[0], struct.unpack_from('<f', b, start + 8)[0]
+    step = x2 - x1
+    while start - 8 >= pos:
+        x, y = struct.unpack_from('<ff', b, start - 8)
+        if not (math.isfinite(x) and math.isfinite(y) and abs(y) < 1e6):
+            break
+        cur = struct.unpack_from('<f', b, start)[0]
+        if abs((cur - x) - step) > 0.25 * abs(step):
+            break
+        start -= 8; n += 1
+    return start, n
 
 
 def _run_length(f, i):
@@ -393,6 +467,17 @@ def parse_info(lines):
         if k and k not in info:
             info[k] = v
     return info
+
+
+_RUN_TIME = re.compile(r'^\[Time\]\s*,\s*(-?\d+(?:\.\d+)?)')
+
+
+def _run_time(lines):
+    for line in lines:
+        m = _RUN_TIME.match(line.strip())
+        if m:
+            return m.group(1)
+    return None
 
 
 def parse_time(s):

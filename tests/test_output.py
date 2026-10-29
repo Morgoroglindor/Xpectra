@@ -113,7 +113,9 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     w.paper_act.setChecked(True); w.redraw_now()
     lines = [ln for ln in w.spec_plot.ax.lines if not ln.get_label().startswith('_')]
     assert lines[0].get_color().lower() == spectra_viewer.PAPER_FIRST.lower()        # t0 orange, the last black
-    assert lines[-1].get_color() == '#000000'
+    assert lines[-1].get_color() == spectra_viewer.matplotlib_colors.to_hex(spectra_viewer.theme.T['fig_fg'])
+    assert w.spec_plot.ax.get_box_aspect() == pytest.approx(spectra_viewer.PAPER_ASPECT)
+    assert w.spec_plot.ax.xaxis.label.get_fontfamily()[0] == 'Arial'
     assert sorted(w._trends) == [(pytest.approx(450, abs=3), 'down'), (pytest.approx(550, abs=3), 'up')]
     assert not w.spec_plot.ax.spines['top'].get_visible() and not w.spec_plot.ax.spines['right'].get_visible()
     w.k_wls.setText('450'); w.k_tunit.setCurrentIndex(w.k_tunit.findData('h'))

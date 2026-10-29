@@ -201,9 +201,9 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
     for k, (label, col, x, y) in enumerate(arrays):
         if paper:
             m, filled = PAPER_MARKS[k % len(PAPER_MARKS)]
-            grey = '#404040'
+            grey = theme.T['fig_fg']
             marks[k] = (m, filled)
-            ax.plot(x, y, m, color=grey, mfc=grey if filled else 'white', mec=grey, ms=5, mew=0.9, label=label,
+            ax.plot(x, y, m, color=grey, mfc=grey if filled else theme.T['fig_bg'], mec=grey, ms=5, mew=0.9, label=label,
                     zorder=3)
             continue
         ax.plot(x, y, 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2, alpha=0.55 if on else 1.0,
@@ -231,7 +231,8 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
             m = fin & np.isfinite(y) & (x >= a) & (x <= b)
             if paper:
                 mk, filled = marks[k]
-                ax_res.plot(x[m], y[m] - r.curve(x[m]), mk, color='#404040', mfc='#404040' if filled else 'white',
+                ax_res.plot(x[m], y[m] - r.curve(x[m]), mk, color=theme.T['fig_fg'],
+                            mfc=theme.T['fig_fg'] if filled else theme.T['fig_bg'],
                             ms=3.5)
             else:
                 ax_res.plot(x[m], y[m] - r.curve(x[m]), 'o', color=col, ms=3.5)

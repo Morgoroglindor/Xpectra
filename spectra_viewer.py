@@ -15,6 +15,7 @@ import sys
 
 import numpy as np
 from matplotlib import colors as matplotlib_colors
+from matplotlib.text import Text
 from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
@@ -51,12 +52,21 @@ EPS_PRESETS = (('Custom', None), ('HaloBeet', 58000.0), ('HBt (betalamic acid), 
 TIME_UNITS = ('min', 'h', 's')
 PAPER_FIRST = '#E8930C'                                     # paper style: the first spectrum of a time series
 PAPER_FIT = '#E3120B'                                       # paper style: fitted curves
+PAPER_ASPECT = 0.84                                         # paper style: plot height / width (the paper's Fig. 5)
 
 
-def paper_axes(c, invert=False):
+def paper_axes(c, invert=False, aspect=None):
     """Paper style on a drawn canvas: open axes (left and bottom; a twin keeps its right), ticks out, no grid, legends
-    without a frame, a fluorescence twin dotted; invert: a 2nd derivative with its bands (minima) pointing up."""
+    without a frame, Arial, a fluorescence twin dotted; invert: a 2nd derivative with its bands (minima) pointing up;
+    aspect: each plot box height / width, as in the paper (the rest of the window stays empty)."""
+    for t in c.fig.findobj(Text):
+        t.set_fontfamily(['Arial', 'DejaVu Sans'])
     for ax in c.panels:
+        if aspect:
+            ax.set_box_aspect(aspect)
+            if ax in c.twins:
+                c.twins[ax].set_box_aspect(aspect)
+        ax.tick_params(length=4, width=0.8)
         ax.grid(False)
         ax.spines['top'].set_visible(False)
         twin = c.twins.get(ax)
@@ -1119,7 +1129,11 @@ class MainWindow(QtWidgets.QMainWindow):
         order = {id(t): i for i, t in enumerate(traces)}     # list order (traces compare by value: use identity)
         rows.sort(key=lambda r: order[id(r[0])])
         if traces:                                          # x: exactly the wavelengths of the files, no margins
-            xs = [spectra.processed(t, opts)[0] for t in traces]
+            xs = [spectra.processed(t, opts)[:2] for t in traces]
+            if self.paper():                                # paper style: only the part with data (no cutoff region)
+                xs = [x[np.isfinite(y)] for x, y in xs]
+            else:
+                xs = [x for x, _y in xs]
             c.data_x = (min(float(x[0]) for x in xs if len(x)), max(float(x[-1]) for x in xs if len(x)))
             c.ax.set_xlim(c.data_x)
         panels = c.panels
@@ -1155,7 +1169,7 @@ class MainWindow(QtWidgets.QMainWindow):
         c.style()
         c.apply_view()
         if self.paper() and traces:
-            paper_axes(c, invert=opts.deriv == 2)
+            paper_axes(c, invert=opts.deriv == 2, aspect=PAPER_ASPECT)
         c.draw_idle()
         if canvas is None:
             self._fill_peak_table(rows)
@@ -1233,7 +1247,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ax.set_ylim(a - pad, b + pad)
             if ax in self.spec_plot.panels:                 # the Y slider's bounds (a twin axis has none)
                 ax.data_y = (a, b)
-        if faint:                                           # drawn after the scale is set: not part of it
+        if faint and not paper:                             # drawn after the scale is set: not part of it
             yl = ax.get_ylim()
             if many:
                 ax.add_collection(LineCollection([np.column_stack([fx, fy]) for fx, fy, _c in faint],
@@ -1326,15 +1340,17 @@ class MainWindow(QtWidgets.QMainWindow):
         for t, _x, _y in self._in_series_order(data):
             groups.setdefault(key(t), []).append(t)
         out = {}
+        fg = np.array(matplotlib_colors.to_rgb(theme.T['fig_fg']))
+        bg = np.array(matplotlib_colors.to_rgb(theme.T['fig_bg']))
         for members in groups.values():
             n = len(members)
             if n == 1 and len(groups) == 1:
-                out[id(members[0])] = ('#000000', 1.3, 2)
+                out[id(members[0])] = (matplotlib_colors.to_hex(fg), 1.0, 2)
             elif timed and n > 1:
-                out[id(members[0])] = (PAPER_FIRST, 1.6, 3)
+                out[id(members[0])] = (PAPER_FIRST, 1.3, 3)
                 for j, t in enumerate(members[1:]):
-                    g = 0.75 * (1 - j / max(n - 2, 1))
-                    out[id(t)] = (matplotlib_colors.to_hex((g, g, g)), 0.8 if n > 8 else 1.1, 2)
+                    g = 0.75 * (1 - j / max(n - 2, 1))  # share of the background: light (early) to full (late)
+                    out[id(t)] = (matplotlib_colors.to_hex(fg + (bg - fg) * g), 0.6 if n > 8 else 0.9, 2)
         return out
 
     def _trend_arrows(self, ax, data, lo, hi):
@@ -2026,7 +2042,8 @@ EPS. <b>Report</b>: a PDF (summary, plots, tables) or an Excel workbook (files, 
 the figure editor): open axes, ticks out, no grid, Arial in figures; a time series grey from light (early) to black
 (late) with its first spectrum orange and arrows at the bands that rise and fall; kinetics as grey markers (square,
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
-the same unit). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
+the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
+wavelengths with data (no masked cutoff region). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
 <br><br><b>Language</b>: View &gt; Language &gt; Português for the interface in Portuguese (plots, messages and this help
 stay in English).<br><br>
 Log file: {applog.LOG_FILE}"""

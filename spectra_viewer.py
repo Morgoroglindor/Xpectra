@@ -53,6 +53,10 @@ TIME_UNITS = ('min', 'h', 's')
 PAPER_FIRST = '#E8930C'                                     # paper style: the first spectrum of a time series
 PAPER_FIT = '#E3120B'                                       # paper style: fitted curves
 PAPER_ASPECT = 0.84                                         # paper style: plot height / width (the paper's Fig. 5)
+# View > Plot proportions: each plot's height / width ('auto': fill the area, PAPER_ASPECT in paper style)
+ASPECTS = (('auto', 'Automatic (fill; paper style 0.84)'), ('fill', 'Fill the plot area'),
+           ('0.84', 'Like the paper (height 0.84 × width)'), ('0.75', '4:3 (0.75)'), ('0.667', '3:2 (0.67)'),
+           ('0.5625', '16:9 (0.56)'), ('1', 'Square'), ('custom', 'Custom…'))
 
 
 def paper_axes(c, invert=False, aspect=None):
@@ -83,6 +87,14 @@ def paper_axes(c, invert=False, aspect=None):
             leg = a.get_legend() if a is not None else None
             if leg is not None:
                 leg.set_frame_on(False)
+
+
+def set_aspect(c, aspect):
+    """Each panel of a canvas (and its right-hand axis) at height / width = aspect; None: filling the area."""
+    for ax in c.panels:
+        ax.set_box_aspect(aspect)
+        if ax in c.twins:
+            c.twins[ax].set_box_aspect(aspect)
 
 
 def natural_key(s):
@@ -224,6 +236,24 @@ class MainWindow(QtWidgets.QMainWindow):
                                   'and fall; kinetics as markers with red fits')
         self.paper_act.setChecked(str(theme.settings().value('paper_style', 'false')).lower() == 'true')
         self.paper_act.toggled.connect(self._paper_toggled)
+        pm = vm.addMenu('Plot &proportions')
+        pm.setToolTip('The shape of the Spectra and Kinetics plots: fill the area, or a fixed height / width')
+        self.aspect_group = QtGui.QActionGroup(self)
+        saved = str(theme.settings().value('plot_aspect', 'auto'))
+        self.aspect_acts = {}
+        for key, text in ASPECTS:
+            a = pm.addAction(text); a.setCheckable(True); a.setData(key)
+            self.aspect_group.addAction(a); self.aspect_acts[key] = a
+            a.triggered.connect(lambda _c=False, k=key: self.set_aspect(k))
+        self._custom_aspect = 0.81
+        try:
+            v = float(saved)
+            if not any(k == saved for k, _t in ASPECTS):
+                self._custom_aspect = v; saved = 'custom'
+        except ValueError:
+            pass
+        self.aspect_acts.get(saved, self.aspect_acts['auto']).setChecked(True)
+        self._set_custom_text()
         vm.addAction(A['kinetics']); vm.addAction(A['map'])
         vm.addSeparator()
         i18n.add_menu(self, vm)
@@ -1169,7 +1199,9 @@ class MainWindow(QtWidgets.QMainWindow):
         c.style()
         c.apply_view()
         if self.paper() and traces:
-            paper_axes(c, invert=opts.deriv == 2, aspect=PAPER_ASPECT)
+            paper_axes(c, invert=opts.deriv == 2)
+        if traces:
+            set_aspect(c, self.plot_aspect())
         c.draw_idle()
         if canvas is None:
             self._fill_peak_table(rows)
@@ -1323,6 +1355,32 @@ class MainWindow(QtWidgets.QMainWindow):
     def paper(self):
         """Paper-style plots: the View menu's choice, or the figure editor's while it draws."""
         return self._paper_override if self._paper_override is not None else self.paper_act.isChecked()
+
+    def plot_aspect(self):
+        """Each plot's height / width, or None to fill the plot area."""
+        key = self.aspect_group.checkedAction().data()
+        if key == 'auto':
+            return PAPER_ASPECT if self.paper() else None
+        if key == 'fill':
+            return None
+        return self._custom_aspect if key == 'custom' else float(key)
+
+    def _set_custom_text(self):
+        self.aspect_acts['custom'].setText(f'Custom… ({self._custom_aspect:g})')
+
+    def set_aspect(self, key, value=None):
+        """View > Plot proportions; 'custom' asks for the height / width (value: given instead, e.g. by a test)."""
+        if key == 'custom':
+            if value is None:
+                value, ok = QtWidgets.QInputDialog.getDouble(
+                    self, 'Plot proportions', 'Height / width of each plot\n(0.75 = 4:3, 1 = square, 0.5 = twice as wide):',
+                    self._custom_aspect, 0.2, 3.0, 2)
+                if not ok:
+                    self.redraw(); return
+            self._custom_aspect = float(value); self._set_custom_text()
+        self.aspect_acts[key].setChecked(True)
+        theme.settings().setValue('plot_aspect', str(self._custom_aspect) if key == 'custom' else key)
+        self.redraw()
 
     def _paper_toggled(self, on):
         theme.settings().setValue('paper_style', 'true' if on else 'false')
@@ -1589,6 +1647,8 @@ class MainWindow(QtWidgets.QMainWindow):
         c.style(); c.apply_view()
         if self.paper() and (timed or cols):
             paper_axes(c, invert=self.options().deriv == 2)
+        if (timed or cols) and ax_res is None:              # with residuals under it: the two fill the area together
+            set_aspect(c, self.plot_aspect())
         c.draw_idle()
         if canvas is None:
             self._fill_kin_table(*self.kinetics_table(rows, wls, cols))
@@ -2044,6 +2104,9 @@ the figure editor): open axes, ticks out, no grid, Arial in figures; a time seri
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
 the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
 wavelengths with data (no masked cutoff region). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
+<br><br><b>Plot proportions</b> (View menu): the Spectra and Kinetics plots fill
+their area, or keep a shape - like the paper (0.84), 4:3, 3:2, 16:9, square, or a height / width you type (Custom…);
+the figure editor and the report use it too.
 <br><br><b>Language</b>: View &gt; Language &gt; Português for the interface in Portuguese (plots, messages and this help
 stay in English).<br><br>
 Log file: {applog.LOG_FILE}"""

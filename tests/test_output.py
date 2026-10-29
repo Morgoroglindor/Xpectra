@@ -116,6 +116,13 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     assert lines[-1].get_color() == spectra_viewer.matplotlib_colors.to_hex(spectra_viewer.theme.T['fig_fg'])
     assert w.spec_plot.ax.get_box_aspect() == pytest.approx(spectra_viewer.PAPER_ASPECT)
     assert w.spec_plot.ax.xaxis.label.get_fontfamily()[0] == 'Arial'
+    w.set_aspect('custom', 0.81); w.redraw_now()
+    assert w.spec_plot.ax.get_box_aspect() == pytest.approx(0.81)
+    w.paper_act.setChecked(False); w.redraw_now()
+    assert w.spec_plot.ax.get_box_aspect() == pytest.approx(0.81)                    # a chosen shape stays without paper style
+    w.set_aspect('fill'); w.redraw_now(); assert w.spec_plot.ax.get_box_aspect() is None
+    w.set_aspect('auto'); w.redraw_now(); assert w.spec_plot.ax.get_box_aspect() is None
+    w.paper_act.setChecked(True); w.redraw_now()
     assert sorted(w._trends) == [(pytest.approx(450, abs=3), 'down'), (pytest.approx(550, abs=3), 'up')]
     assert not w.spec_plot.ax.spines['top'].get_visible() and not w.spec_plot.ax.spines['right'].get_visible()
     w.k_wls.setText('450'); w.k_tunit.setCurrentIndex(w.k_tunit.findData('h'))

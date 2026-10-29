@@ -12,6 +12,9 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Plot &proportions': '&Proporções do gráfico', 'Automatic (fill; paper style 0.84)': 'Automático (preencher; estilo artigo 0,84)',
+    'Fill the plot area': 'Preencher a área do gráfico', 'Like the paper (height 0.84 × width)': 'Como o artigo (altura 0,84 × largura)',
+    'Square': 'Quadrado',
     '&Paper-style plots': 'Gráficos estilo &artigo', 'Paper style': 'Estilo de artigo', 'time in': 'tempo em',
     'Custom': 'Personalizado',
     'Plots like a journal figure: open axes, ticks out, no grid; a time series grey (light to black) with the first '

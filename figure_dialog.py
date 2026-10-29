@@ -24,7 +24,7 @@ PRESETS = (('Custom', None, None), ('ACS · single column', 82.5, 8), ('ACS · d
            ('Elsevier · double column', 190.0, 8), ('Nature · single column', 89.0, 7),
            ('Nature · double column', 183.0, 7), ('Springer · single column', 84.0, 8),
            ('Springer · double column', 174.0, 8), ('Slide 16:9', 254.0, 14))
-PANELS = (('spectra', 'Spectra'), ('kinetics', 'Kinetics'), ('map', 'Map'))
+PANELS = (('spectra', 'Spectra'), ('kinetics', 'Analysis'), ('map', 'Map'))
 LETTERS = (('none', 'none'), ('a', 'a'), ('(a)', '(a)'), ('A', 'A'), ('(A)', '(A)'))
 FORMATS = 'PNG image (*.png);;TIFF image (*.tif);;SVG drawing (*.svg);;PDF (*.pdf);;EPS (*.eps)'
 

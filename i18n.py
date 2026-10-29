@@ -12,6 +12,14 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Analysis': 'Análise', '&Analysis': '&Análise', 'Wavelengths': 'Comprimentos de onda', 'x axis': 'Eixo x',
+    'y axis': 'Eixo y', 'Plot': 'Gráfico', 'Add': 'Adicionar', 'Remove': 'Remover', 'Add the λ cursor': 'Adicionar o cursor λ',
+    'Add the λmax of the ticked spectra': 'Adicionar o λmax dos espectros marcados', 'Average over': 'Média em',
+    'Only from': 'Só de', 'Time in': 'Tempo em', 'As concentration (µM)': 'Como concentração (µM)',
+    'Path length': 'Caminho óptico', 'Lines between the points': 'Linhas entre os pontos', 'Use in analysis': 'Usar na análise',
+    'Export the &analysis table…': 'Exportar a tabela de &análise…',
+    'Font, sizes, frame, ticks: Spectra tab > Text & axes (both plots).':
+        'Fonte, tamanhos, moldura, marcas: aba Espectros > Texto e eixos (os dois gráficos).',
     'Text && axes': 'Texto e eixos', 'Text & axes': 'Texto e eixos', 'Font': 'Fonte', 'Numbers': 'Números',
     'Axis titles': 'Títulos dos eixos', 'Legend': 'Legenda', 'Frame': 'Moldura', 'Ticks': 'Marcas',
     'Minor ticks': 'Marcas menores', 'Grid': 'Grade', 'Decimal comma (0,5)': 'Vírgula decimal (0,5)',

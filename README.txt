@@ -148,9 +148,11 @@ Using it
     2301 - open axes, ticks out, Arial; time series grey (light -> black) with t0 orange and up/down arrows at the
     bands that change most from the first spectrum to the last; kinetics as markers with red fits; d2 axis inverted.
   Kinetics: time in min / h / s; epsilon presets HaloBeet 58000 and HBt (pH 7) 27000 M-1 cm-1 (1 cm) - EPS_PRESETS
-    in spectra_viewer.py.
+    in spectra_viewer.py (removed in 0.8.0: epsilon is typed per wavelength in the Analysis tab).
   Spectra tab: Abs slider vertical on the left of the plot, settings in fold-up sections on the right (Section in
     spectra_viewer.py; open/closed remembered as panel/<title>). Lines & colours: COLOR_SCHEMES gradients, line width.
+  Analysis tab (0.8.0, was Kinetics): settings in fold-up sections on the right; WavelengthTable (lambda + epsilon per
+    row, saved in sessions and as options/k_wl_rows); its own Plot shape (k_aspect, k_custom_aspect).
   Text & axes: font (FontBox), sizes, frame, ticks, minor ticks, grid, decimal comma (CommaFormatter) - text_axes()
     after each Spectra / Kinetics draw; saved with the settings and sessions.
   Plot proportions (View menu): Automatic = Origin 0.81 (paper style 0.84); fill the area, or height / width 0.84 (paper), 0.75, 0.67, 0.56, 1, or typed

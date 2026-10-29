@@ -18,6 +18,8 @@ MAP = ('cmap', 'scale', 'between', 'minus_first', 'contours')
 
 
 def value_of(w):
+    if hasattr(w, 'eps_at'):                                # the Analysis wavelengths: [[λ, ε], ...]
+        return w.value()
     if hasattr(w, 'set_family'):                           # the font list: by name
         return w.family()
     if isinstance(w, QtWidgets.QComboBox):
@@ -31,7 +33,9 @@ def value_of(w):
 
 def set_value(w, v):
     try:
-        if hasattr(w, 'set_family'):
+        if hasattr(w, 'eps_at'):
+            w.setValue(v)
+        elif hasattr(w, 'set_family'):
             w.set_family(str(v))
         elif isinstance(w, QtWidgets.QComboBox):
             w.setCurrentIndex(int(v))

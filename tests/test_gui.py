@@ -201,7 +201,7 @@ def test_kinetics_concentration_fit_table_and_arrhenius(app, dsw_file):
              for m in range(0, 200, 20)]
     w = spectra_viewer.MainWindow(paths)
     w.tabs.setCurrentIndex(1); w.k_wls.setText('450')
-    w.k_conc.setChecked(True); w.k_eps.setValue(50000); w.k_path.setValue(1.0)
+    w.k_conc.setChecked(True); w.k_wls.setValue([[450, 50000]]); w.k_path.setValue(1.0)
     w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit); w.redraw_now()
     assert len(w.kin_plot.panels) == 2                                       # the fit and its residuals
     (label, r), = w._kin_fits

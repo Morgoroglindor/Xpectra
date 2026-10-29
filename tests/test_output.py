@@ -42,7 +42,7 @@ def test_session_round_trip(app, dsw_file, tmp_path):
     assert w2.colors[id(t2)] == '#123456' and w2.sm_method.currentIndex() == 1 and w2.cursor_wl == 452.0
     assert w2.k_wls.text() == '450' and w2.tabs.currentIndex() == 1 and w2.map_tab.contours.isChecked()
     assert w2.ref_trace.path == leaves[5].data(0, spectra_viewer.ROLE_TRACE).path
-    assert [lab for where, lab, _r in w2.current_fits() if where == 'Kinetics'] == ['450 nm']
+    assert [lab for where, lab, _r in w2.current_fits() if where == 'Analysis'] == ['450 nm']
     w2.open_paths([path])                                   # a session dropped on the window replaces what is open
     assert len(w2.files) == 10
     w.close(); w2.close()
@@ -71,7 +71,7 @@ def test_publication_figure_and_report(app, dsw_file, tmp_path):
     assert (tmp_path / 'r.pdf').read_bytes()[:4] == b'%PDF'
     report.write(w, str(tmp_path / 'r.xlsx'))
     wb = openpyxl.load_workbook(tmp_path / 'r.xlsx')
-    assert {'Files', 'Spectra', 'Peaks', 'Kinetics', 'Fit results', 'Map', 'About'} <= set(wb.sheetnames)
+    assert {'Files', 'Spectra', 'Peaks', 'Analysis', 'Fit results', 'Map', 'About'} <= set(wb.sheetnames)
     assert wb['Spectra'].max_column == 11 and wb['Map'].max_row == 11
     w.close()
 
@@ -141,9 +141,17 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     assert w.kin_plot.panels[-1].get_xlabel() == 'Time (h)'
     fit_line = [ln for ln in w.kin_plot.ax.lines if ln.get_linestyle() == '-']
     assert fit_line and fit_line[0].get_color() == spectra_viewer.PAPER_FIT
-    w.k_compound.setCurrentIndex(1); assert w.k_eps.value() == 58000
-    w.k_eps.setValue(27000); assert w.k_compound.currentText().startswith('HBt')
-    w.k_eps.setValue(12345); assert w.k_compound.currentIndex() == 0
+    # several wavelengths, each with its own ε; one without ε is left out of the concentration plot
+    w.k_wls.setValue([[450, 58000], [550, None]]); w.k_conc.setChecked(True); w.redraw_now()
+    assert w.kinetics_wavelengths() == [450, 550] and w.k_wls.eps_at(450) == 58000
+    assert [lab for lab, _r in w._kin_fits] == ['450 nm'] and '550' in w.k_note.text()
+    w.k_wls.table.item(1, 1).setText('27000'); w.redraw_now()
+    assert [lab for lab, _r in w._kin_fits] == ['450 nm', '550 nm']
+    w.k_aspect.setCurrentIndex(w.k_aspect.findData('fill'))
+    w.k_fit.set_state((False, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit); w.redraw_now()
+    assert w.kin_plot.ax.get_box_aspect() is None
+    w.set_k_aspect(0.6); w.redraw_now(); assert w.kin_plot.ax.get_box_aspect() == pytest.approx(0.6)
+    assert w.tabs.tabText(1) == 'Analysis'
     fig = figure_dialog.render(w, ['spectra', 'kinetics'], 177.8, 70, columns=2, paper=True)
     assert fig.get_axes()[0].xaxis.label.get_fontfamily()[0] == 'Arial'
     assert w._paper_override is None

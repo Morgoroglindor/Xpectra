@@ -32,7 +32,7 @@ def tables(win):
     rows = win.kinetics_rows(win.all_traces()) if wls else []
     cols = win.table_columns()
     if rows or cols:
-        out['Kinetics'] = win.kinetics_table(rows, wls, cols)
+        out['Analysis'] = win.kinetics_table(rows, wls, cols)
     return out
 
 
@@ -87,7 +87,7 @@ def write_pdf(win, path, panels=('spectra', 'kinetics', 'map'), font=8.0):
             buf = _png(fig)
             ax = page.add_axes([15 / W, 1 - (20 + 130) / H, 180 / W, 130 / H]); ax.axis('off')
             ax.imshow(buf)
-            page.text(15 / W, 1 - 14 / H, {'spectra': 'Spectra', 'kinetics': 'Kinetics', 'map': 'Map'}[name],
+            page.text(15 / W, 1 - 14 / H, {'spectra': 'Spectra', 'kinetics': 'Analysis', 'map': 'Map'}[name],
                       fontsize=13, fontweight='bold')
             pdf.savefig(page, dpi=300)
         for title, (header, rows) in tables(win).items():

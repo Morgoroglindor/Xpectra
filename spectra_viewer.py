@@ -5,11 +5,12 @@ scans, the CSV the instruments export, and kinetics tables.
     python spectra_viewer.py [file.DSW | file.FBSW | folder ...]
 
 Left: the open files and the spectra inside them (tick to show, double-click the colour to change it) and the details
-stored with the selected spectrum. Right: the Spectra tab (overlay or stack, lambda cursor, peaks) and the Kinetics tab
+stored with the selected spectrum. Right: the Spectra tab (overlay or stack, lambda cursor, peaks) and the Analysis tab (was Kinetics)
 (absorbance at chosen wavelengths against time over the ticked spectra).
 """
 import math
 import os
+import json
 import re
 import sys
 
@@ -48,8 +49,6 @@ MAX_PEAK_LABELS = 6                                         # label the peaks of
 ROLE_TRACE = QtCore.Qt.ItemDataRole.UserRole
 
 
-# ε (M⁻¹ cm⁻¹, at the absorption maximum, 1 cm) of the lab's compounds - the "As concentration" list in Kinetics
-EPS_PRESETS = (('Custom', None), ('HaloBeet', 58000.0), ('HBt (betalamic acid), pH 7', 27000.0))
 TIME_UNITS = ('min', 'h', 's')
 PAPER_FIRST = '#E8930C'                                     # paper style: the first spectrum of a time series
 PAPER_FIT = '#E3120B'                                       # paper style: fitted curves
@@ -100,7 +99,7 @@ COLOR_SCHEMES = (('own', 'Each its own'), ('viridis', 'Gradient · viridis'), ('
 class Section(QtWidgets.QWidget):
     """A fold-up group of settings: a header button (▸ / ▾) over a form of (label, widget) rows."""
 
-    def __init__(self, title, rows, open_=True, parent=None):
+    def __init__(self, title, rows, open_=True, parent=None, key=None):
         super().__init__(parent)
         v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(2)
         self.head = QtWidgets.QToolButton(); self.head.setText(title.replace('&', '&&')); self.head.setCheckable(True)
@@ -115,7 +114,7 @@ class Section(QtWidgets.QWidget):
             else:
                 f.addRow(w)
         v.addWidget(self.head); v.addWidget(self.body)
-        key = 'panel/' + title
+        key = key or 'panel/' + title
         saved = theme.settings().value(key)
         self.head.setChecked(open_ if saved is None else str(saved).lower() == 'true')
         self.head.toggled.connect(self._toggled)
@@ -125,6 +124,118 @@ class Section(QtWidgets.QWidget):
     def _toggled(self, on):
         self.head.setArrowType(QtCore.Qt.ArrowType.DownArrow if on else QtCore.Qt.ArrowType.RightArrow)
         self.body.setVisible(on)
+
+
+class WavelengthTable(QtWidgets.QWidget):
+    """The Analysis tab's wavelengths: a table of λ (nm) and ε (M⁻¹cm⁻¹, optional, typed) with Add / Remove.
+    text() / setText('450, 520') as the old one-line field; value() / setValue([[λ, ε or None], ...]) keep the ε."""
+    editingFinished = QtCore.pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(4)
+        self.table = QtWidgets.QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(['λ (nm)', 'ε (M⁻¹cm⁻¹)'])
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.table.setToolTip('One row per wavelength: type λ, and ε if you want the concentration (As concentration).\n'
+                              'Add rows here, with "Use in analysis" under the spectra, or the buttons below.')
+        self.table.setMinimumHeight(120); self.table.setMaximumHeight(210)
+        self.table.itemChanged.connect(self._changed)
+        v.addWidget(self.table)
+        row = QtWidgets.QHBoxLayout()
+        self.entry = QtWidgets.QLineEdit(); self.entry.setPlaceholderText('λ, e.g. 450 or 420, 535')
+        self.entry.returnPressed.connect(self._add_typed)
+        b = QtWidgets.QPushButton('Add'); b.clicked.connect(self._add_typed)
+        r = QtWidgets.QPushButton('Remove'); r.setToolTip('Remove the selected rows (or the last one)')
+        r.clicked.connect(self._remove)
+        row.addWidget(self.entry, 1); row.addWidget(b); row.addWidget(r)
+        v.addLayout(row)
+        self._quiet = False
+
+    @staticmethod
+    def _num(text):
+        try:
+            v = float(str(text).strip().replace(',', '.'))
+        except ValueError:
+            return None
+        return v if v > 0 else None
+
+    def rows(self):
+        """[(λ, ε or None)] in table order, without empty or repeated λ."""
+        out, seen = [], set()
+        for i in range(self.table.rowCount()):
+            it_w, it_e = self.table.item(i, 0), self.table.item(i, 1)
+            wl = self._num(it_w.text()) if it_w else None
+            if wl is None or wl in seen:
+                continue
+            seen.add(wl)
+            out.append((wl, self._num(it_e.text()) if it_e and it_e.text().strip() else None))
+        return out
+
+    def wavelengths(self):
+        return [wl for wl, _e in self.rows()]
+
+    def eps_at(self, wl):
+        return next((e for w, e in self.rows() if abs(w - wl) < 1e-9), None)
+
+    def add(self, wl, eps=None, emit=True):
+        if any(abs(w - wl) < 1e-9 for w in self.wavelengths()):
+            return
+        self._quiet = True
+        i = self.table.rowCount(); self.table.insertRow(i)
+        self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(f'{wl:g}'))
+        self.table.setItem(i, 1, QtWidgets.QTableWidgetItem('' if eps is None else f'{eps:g}'))
+        self._quiet = False
+        if emit:
+            self.editingFinished.emit()
+
+    def _add_typed(self):
+        for part in re.split(r'[;\s]+|,\s+', self.entry.text().strip()):
+            wl = self._num(part)
+            if wl is not None:
+                self.add(wl, emit=False)
+        self.entry.clear()
+        self.editingFinished.emit()
+
+    def _remove(self):
+        rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True) or [self.table.rowCount() - 1]
+        for i in rows:
+            if i >= 0:
+                self.table.removeRow(i)
+        self.editingFinished.emit()
+
+    def _changed(self, *_):
+        if not self._quiet:
+            self.editingFinished.emit()
+
+    def clear(self):
+        self.table.setRowCount(0)
+
+    # the old one-line field's interface (sessions, tests, "Use in analysis")
+    def text(self):
+        return ', '.join(f'{w:g}' for w in self.wavelengths())
+
+    def setText(self, text):
+        eps = dict(self.rows())
+        self.setValue([[wl, eps.get(wl)] for wl in
+                       (self._num(p) for p in re.split(r'[;\s]+|,\s+', str(text).strip())) if wl is not None])
+
+    def value(self):
+        return [[w, e] for w, e in self.rows()]
+
+    def setValue(self, rows):
+        if isinstance(rows, str):
+            self.setText(rows); return
+        self._quiet = True
+        self.table.setRowCount(0)
+        self._quiet = False
+        for r in rows or []:
+            wl, eps = (r[0], r[1] if len(r) > 1 else None) if isinstance(r, (list, tuple)) else (r, None)
+            wl = self._num(wl)
+            if wl is not None:
+                self.add(wl, self._num(eps) if eps not in (None, '') else None, emit=False)
+        self.editingFinished.emit()
 
 
 class FontBox(QtWidgets.QComboBox):
@@ -284,7 +395,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     'Export what the open tab shows: the ticked spectra, or the kinetics table (Ctrl+E)', self.export_csv),
             figure=('&Save figure…', 'figure', 'Ctrl+S', 'Save the plot of the open tab as PNG / SVG / PDF (Ctrl+S)',
                     self.save_figure),
-            kinetics=('&Kinetics', 'kinetics', 'Ctrl+K', 'The value at chosen wavelengths against time, pH, ... (Ctrl+K)',
+            kinetics=('&Analysis', 'kinetics', 'Ctrl+K', 'The value at chosen wavelengths against time, pH, ... (Ctrl+K)',
                       lambda: self.tabs.setCurrentIndex(1 if self.tabs.currentIndex() != 1 else 0)),
             map=('&Map', 'figure', 'Ctrl+M', 'The spectra of a series as a heat map (Ctrl+M)',
                  lambda: self.tabs.setCurrentIndex(2 if self.tabs.currentIndex() != 2 else 0)),
@@ -326,7 +437,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction(A['export'])
         a = m.addAction('Export the &peaks table…'); a.triggered.connect(self.export_peaks)
-        a = m.addAction('Export the &kinetics table…'); a.triggered.connect(self.export_kinetics)
+        a = m.addAction('Export the &analysis table…'); a.triggered.connect(self.export_kinetics)
         a = m.addAction('Export each &series to its own CSV…'); a.triggered.connect(self.export_series)
         a = m.addAction('Export the &map…'); a.triggered.connect(self.export_map)
         a = m.addAction('Export the fit &results…'); a.triggered.connect(self.export_fits)
@@ -351,7 +462,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.paper_act.setChecked(str(theme.settings().value('paper_style', 'false')).lower() == 'true')
         self.paper_act.toggled.connect(self._paper_toggled)
         pm = vm.addMenu('Plot &proportions')
-        pm.setToolTip('The shape of the Spectra and Kinetics plots: fill the area, or a fixed height / width')
+        pm.setToolTip('The shape of the Spectra plot (the Analysis tab has its own): fill the area, or a fixed height / width')
         self.aspect_group = QtGui.QActionGroup(self)
         saved = str(theme.settings().value('plot_aspect', 'auto'))
         self.aspect_acts = {}
@@ -375,7 +486,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = am.addAction('&Bands of the selected spectrum…'); a.triggered.connect(lambda: self.open_bands())
         a = am.addAction('&Components (SVD) of the map…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_svd))
         a = am.addAction('&pKa of the map (whole spectrum)…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_pka))
-        a = am.addAction('&Arrhenius / Eyring of the kinetics fits…'); a.triggered.connect(self.open_arrhenius)
+        a = am.addAction('&Arrhenius / Eyring of the analysis fits…'); a.triggered.connect(self.open_arrhenius)
         am.addSeparator()
         a = am.addAction('Fluorescence &quantum yield…'); a.triggered.connect(self.open_quantum_yield)
         a = am.addAction('&Excitation-emission map (EEM)'); a.triggered.connect(self.show_eem)
@@ -392,7 +503,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.setIconSize(QtCore.QSize(18, 18))
         tb.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.toggleViewAction().setVisible(False)
-        short = dict(open='Open', folder='Folder', export='Export CSV', figure='Save figure', kinetics='Kinetics', map='Map')
+        short = dict(open='Open', folder='Folder', export='Export CSV', figure='Save figure', kinetics='Analysis', map='Map')
         icon_only = ('prev', 'next', 'theme', 'help')
         for key in ('open', 'folder', 'prev', 'next', None, 'export', 'figure', None, 'kinetics', 'map', 'stretch', 'theme',
                     'help'):
@@ -461,7 +572,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # right: tabs
         self.tabs = QtWidgets.QTabWidget()
         self.tabs.addTab(self._spectra_tab(), 'Spectra')
-        self.tabs.addTab(self._kinetics_tab(), 'Kinetics')
+        self.tabs.addTab(self._kinetics_tab(), 'Analysis')
         self.map_tab = MapTab(self)
         self.tabs.addTab(self.map_tab, 'Map')
         self.tabs.currentChanged.connect(lambda *_: self.redraw())
@@ -630,7 +741,7 @@ class MainWindow(QtWidgets.QMainWindow):
         side = QtWidgets.QScrollArea(); side.setWidget(bar); side.setWidgetResizable(True)
         side.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        side.setMinimumWidth(250); side.setMaximumWidth(420)
+        side.setMinimumWidth(max(260, bar.minimumSizeHint().width() + 24)); side.setMaximumWidth(460)   # never clipped
         self.settings_panel = side
 
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
@@ -689,8 +800,8 @@ class MainWindow(QtWidgets.QMainWindow):
         bb = QtWidgets.QPushButton('Bands…')
         bb.setToolTip('Fit the selected spectrum (in the list) as a sum of Gaussian / Lorentzian bands')
         bb.clicked.connect(self.open_bands); crow.addWidget(bb)
-        b = QtWidgets.QPushButton('Use in kinetics')
-        b.setToolTip('Add the cursor wavelength to the Kinetics tab (plot, fit) and open it')
+        b = QtWidgets.QPushButton('Use in analysis')
+        b.setToolTip('Add the cursor wavelength to the Analysis tab\'s list (plot, fit) and open it')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
         tl.addLayout(crow)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
@@ -712,76 +823,87 @@ class MainWindow(QtWidgets.QMainWindow):
         return page
 
     def _kinetics_tab(self):
+        """The Analysis tab: the value at chosen wavelengths against time, pH, ... with fits; settings on the right."""
         page = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(page); v.setContentsMargins(8, 8, 8, 8)
-        bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
-        bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
-        h = QtWidgets.QHBoxLayout(bar); h.setContentsMargins(8, 6, 8, 6)
-        h.addWidget(QtWidgets.QLabel('Wavelengths (nm)'))
-        self.k_wls = QtWidgets.QLineEdit(); self.k_wls.setFixedWidth(160)
-        self.k_wls.setPlaceholderText('choose, e.g. 450, 520')
-        self.k_wls.setToolTip('One or more, separated by commas or spaces, e.g. "420, 535" - or click the spectra and\n'
-                              'press "Use in kinetics" under them')
+        # the wavelengths: a list, each with its own ε (typed) for the concentration
+        self.k_wls = WavelengthTable()
         self.k_wls.editingFinished.connect(self.redraw)
-        h.addWidget(self.k_wls)
-        h.addWidget(QtWidgets.QLabel('average over'))
+        b_cur = QtWidgets.QPushButton('Add the λ cursor')
+        b_cur.setToolTip('Add the wavelength of the λ cursor (click the spectra plot in the Spectra tab to place it)')
+        b_cur.clicked.connect(lambda: self._cursor_to_kinetics(switch=False))
+        b_pk = QtWidgets.QPushButton('Add the λmax of the ticked spectra')
+        b_pk.setToolTip('Add the band maxima (λmax) the Spectra tab finds for the ticked spectra')
+        b_pk.clicked.connect(self._lambda_max_to_kinetics)
         self.k_win = spin(0, 50, 0, 1, 1, ' nm', 88); self.k_win.valueChanged.connect(lambda *_: self.redraw())
-        h.addWidget(self.k_win)
-        self.k_var = VariablePicker('x')
-        h.addWidget(self.k_var)
-        h.addWidget(QtWidgets.QLabel('only from'))
+        self.k_win.setToolTip('0 = the value at each wavelength; otherwise the mean over this width around it')
+        # x
+        self.k_var = VariablePicker('')
         self.k_lo = QtWidgets.QLineEdit(); self.k_hi = QtWidgets.QLineEdit()
         for w, tip in ((self.k_lo, 'Only the spectra whose x (time, pH, ...) is at least this; empty: from the first'),
                        (self.k_hi, 'Only the spectra whose x is at most this; empty: to the last')):
-            w.setPlaceholderText('all'); w.setFixedWidth(56); w.setToolTip(tip)
+            w.setPlaceholderText('all'); w.setFixedWidth(64); w.setToolTip(tip)
             w.editingFinished.connect(self.redraw)
-        h.addWidget(self.k_lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.k_hi)
-        self.k_norm = QtWidgets.QCheckBox('A / A₀'); self.k_norm.setToolTip('Divide by the first point of each series')
-        self.k_norm.toggled.connect(lambda *_: self.redraw())
-        h.addWidget(self.k_norm)
-        self.k_lines = QtWidgets.QCheckBox('Lines'); self.k_lines.setChecked(True)
-        self.k_lines.toggled.connect(lambda *_: self.redraw())
-        h.addWidget(self.k_lines)
         self.k_tunit = QtWidgets.QComboBox()
         for u in TIME_UNITS:
             self.k_tunit.addItem(u, u)
         self.k_tunit.setToolTip('The unit of a time x (the fits follow: k in min⁻¹, h⁻¹ or s⁻¹; "only from … to" '
                                 'in this unit too)')
         self.k_tunit.currentIndexChanged.connect(lambda *_: self.redraw())
-        h.addWidget(QtWidgets.QLabel('time in')); h.addWidget(self.k_tunit)
-        h.addStretch(1)
+        # y
+        self.k_norm = QtWidgets.QCheckBox('A / A₀'); self.k_norm.setToolTip('Divide by the first point of each series')
+        self.k_norm.toggled.connect(lambda *_: self.redraw())
+        self.k_conc = QtWidgets.QCheckBox('As concentration (µM)')
+        self.k_conc.setToolTip('Plot (and fit) c = A / (ε·l) in µM, with the ε typed for each wavelength (Beer-Lambert)')
+        self.k_conc.toggled.connect(lambda *_: self.redraw())
+        self.k_path = spin(0.01, 10, 1.0, 0.1, 2, ' cm', 80); self.k_path.setToolTip('Path length l')
+        self.k_path.valueChanged.connect(lambda *_: self.redraw())
+        # plot
+        self.k_lines = QtWidgets.QCheckBox('Lines between the points'); self.k_lines.setChecked(True)
+        self.k_lines.toggled.connect(lambda *_: self.redraw())
+        self.k_aspect = QtWidgets.QComboBox()
+        for k_, t_ in ASPECTS:
+            self.k_aspect.addItem(t_, k_)
+        self.k_aspect.setToolTip('The shape of this plot: height / width (the Spectra tab has its own)')
+        self._k_custom = 0.81
+        self.k_aspect.activated.connect(lambda i: self._k_aspect_chosen(self.k_aspect.itemData(i)))
+        self.k_aspect.currentIndexChanged.connect(lambda *_: self.redraw())
+        text_note = QtWidgets.QLabel('Font, sizes, frame, ticks: Spectra tab > Text & axes (both plots).')
+        text_note.setWordWrap(True); text_note.setStyleSheet(f"color: {theme.T['muted']};")
+
+        def pair(a, b, sep='to'):
+            w_ = QtWidgets.QWidget(); h_ = QtWidgets.QHBoxLayout(w_); h_.setContentsMargins(0, 0, 0, 0)
+            h_.addWidget(a); h_.addWidget(QtWidgets.QLabel(sep)); h_.addWidget(b); h_.addStretch(1)
+            return w_
+        sections = (
+            ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win)]),
+            ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
+            ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
+            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', text_note)]))
+        bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
+        bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
+        g = QtWidgets.QVBoxLayout(bar); g.setContentsMargins(6, 6, 6, 6); g.setSpacing(4)
+        for title, open_, rows in sections:
+            g.addWidget(Section(title, rows, open_, key='analysis/' + title))
+        g.addStretch(1)
+        side = QtWidgets.QScrollArea(); side.setWidget(bar); side.setWidgetResizable(True)
+        side.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        side.setMinimumWidth(max(260, bar.minimumSizeHint().width() + 24)); side.setMaximumWidth(460)   # never clipped
+
+        left = QtWidgets.QWidget(); lv = QtWidgets.QVBoxLayout(left); lv.setContentsMargins(0, 0, 0, 0)
         note = QtWidgets.QLabel('Uses the ticked spectra and the display options of the Spectra tab (smooth, zero, normalise).')
         note.setStyleSheet(f"color: {theme.T['muted']};")
         self.k_note = note
-        v.addWidget(bar)
         frow = QtWidgets.QHBoxLayout()
         self.k_fit = FitControls()
         frow.addWidget(self.k_fit); frow.addSpacing(12)
-        self.k_conc = QtWidgets.QCheckBox('As concentration')
-        self.k_conc.setToolTip('Plot (and fit) c = A / (ε·l) in µM instead of the absorbance (Beer-Lambert)')
-        self.k_eps = spin(1, 2e6, 10000, 1000, 0, ' M⁻¹cm⁻¹', 140)
-        self.k_eps.setToolTip('Molar absorption coefficient ε at the chosen wavelength')
-        self.k_compound = QtWidgets.QComboBox()
-        for name, eps in EPS_PRESETS:
-            self.k_compound.addItem(name if eps is None else f'{name} ({eps:,.0f})'.replace(',', ' '), eps)
-        self.k_compound.setToolTip('ε of a compound (at its absorption maximum, 1 cm): sets the ε field')
-        self.k_compound.currentIndexChanged.connect(self._compound_chosen)
-        self.k_path = spin(0.01, 10, 1.0, 0.1, 2, ' cm', 80); self.k_path.setToolTip('Path length l')
-        for w in (self.k_conc,):
-            w.toggled.connect(lambda *_: self.redraw())
-        for w in (self.k_eps, self.k_path):
-            w.valueChanged.connect(lambda *_: self.redraw())
-        self.k_eps.valueChanged.connect(lambda *_: self._sync_compound())
-        frow.addWidget(self.k_conc); frow.addWidget(self.k_compound)
-        frow.addWidget(QtWidgets.QLabel('ε')); frow.addWidget(self.k_eps)
-        frow.addWidget(QtWidgets.QLabel('l')); frow.addWidget(self.k_path)
-        frow.addSpacing(12)
         b = QtWidgets.QPushButton('Arrhenius / Eyring…')
         b.setToolTip('The fitted rate of each series against the temperature you type: Ea, A, ΔH‡, ΔS‡, ΔG‡')
         b.clicked.connect(self.open_arrhenius)
         frow.addWidget(b)
         frow.addStretch(1)
-        v.addLayout(frow)
-        v.addWidget(note)
+        lv.addLayout(frow)
+        lv.addWidget(note)
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
         kw = QtWidgets.QWidget(); kl = QtWidgets.QVBoxLayout(kw); kl.setContentsMargins(0, 0, 0, 0)
         self.kin_plot = PlotCanvas()
@@ -805,8 +927,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.k_tabs.addTab(self.kin_table, 'Data')
         self.k_tabs.addTab(self.k_fit_table, 'Fit results')
         vs.addWidget(self.k_tabs)
-        vs.setSizes([520, 260])
-        v.addWidget(vs, 1)
+        vs.setSizes([560, 220])
+        lv.addWidget(vs, 1)
+        hs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); hs.setChildrenCollapsible(False)
+        hs.addWidget(left); hs.addWidget(side)
+        hs.setStretchFactor(0, 1); hs.setStretchFactor(1, 0)
+        hs.setSizes([900, 300])
+        v.addWidget(hs, 1)
         return page
 
     # ------------------------------------------------------------------------------------------ files
@@ -1191,25 +1318,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.deriv_method.setEnabled(d > 0)
 
     def kinetics_wavelengths(self):
-        out = []
-        for part in re.split(r'[,;\s]+', self.k_wls.text().strip()):
-            try:
-                v = float(part.replace(',', '.'))
-            except ValueError:
-                continue
-            if v > 0 and v not in out:
-                out.append(v)
-        return out
+        return self.k_wls.wavelengths()
 
-    def _cursor_to_kinetics(self):
+    def _cursor_to_kinetics(self, switch=True):
+        """Add the λ cursor's wavelength to the Analysis tab's list (and open it)."""
         if self.cursor_wl is None:
             self.statusBar().showMessage('Click the spectra plot first to place the λ cursor', 5000); return
-        wls = self.kinetics_wavelengths()
-        wl = round(self.cursor_wl, 1)
-        if wl not in wls:
-            wls.append(wl)
-        self.k_wls.setText(', '.join(f'{w:g}' for w in wls))
-        self.tabs.setCurrentIndex(1)
+        self.k_wls.add(round(self.cursor_wl, 1))
+        if switch:
+            self.tabs.setCurrentIndex(1)
+        self.redraw()
 
     # ------------------------------------------------------------------------------------------ cursor, zoom
     def set_cursor(self, wl, from_spin=False):
@@ -1701,17 +1819,41 @@ class MainWindow(QtWidgets.QMainWindow):
         lab = self.k_var.label(traces)
         return lab.replace('(min)', f'({self.k_tunit.currentData()})') if lab.startswith('Time') else lab
 
-    def _compound_chosen(self, *_):
-        eps = self.k_compound.currentData()
-        if eps is not None:
-            self.k_eps.setValue(eps)
+    def _k_aspect_chosen(self, key):
+        if key == 'custom':
+            v, ok = QtWidgets.QInputDialog.getDouble(
+                self, 'Plot proportions', 'Height / width of the Analysis plot\n(0.75 = 4:3, 1 = square):',
+                self._k_custom, 0.2, 3.0, 2)
+            if ok:
+                self.set_k_aspect(v)
 
-    def _sync_compound(self):
-        """The compound list follows a typed ε: its name when the value is one of them, else Custom."""
-        i = self.k_compound.findData(self.k_eps.value())
-        self.k_compound.blockSignals(True)
-        self.k_compound.setCurrentIndex(i if i >= 0 else 0)
-        self.k_compound.blockSignals(False)
+    def set_k_aspect(self, value):
+        """The Analysis plot's own Custom height / width."""
+        self._k_custom = float(value)
+        i = self.k_aspect.findData('custom')
+        self.k_aspect.setItemText(i, f'Custom… ({self._k_custom:g})')
+        self.k_aspect.setCurrentIndex(i)
+        theme.settings().setValue('k_custom_aspect', self._k_custom)
+        self.redraw()
+
+    def kin_aspect(self):
+        """The Analysis plot's height / width, or None to fill."""
+        key = self.k_aspect.currentData()
+        if key == 'auto':
+            return PAPER_ASPECT if self.paper() else ORIGIN_ASPECT
+        if key == 'fill':
+            return None
+        return self._k_custom if key == 'custom' else float(key)
+
+    def _lambda_max_to_kinetics(self):
+        """The λmax of the ticked spectra (as the Spectra tab finds them) into the wavelength list."""
+        rows = self.draw_spectra(self.all_traces()) if self.all_traces() else []
+        found = sorted({round(float(r[1][0])) for r in rows if r[1] and r[1][0] == r[1][0]})
+        if not found:
+            self.statusBar().showMessage('No λmax: tick spectra first', 5000); return
+        for wl in found:
+            self.k_wls.add(wl)
+        self.redraw()
 
     def _mark_isosbestic(self, ax, data):
         """The isosbestic points of each series (3 spectra or more) as crosses with their wavelength."""
@@ -1812,6 +1954,7 @@ class MainWindow(QtWidgets.QMainWindow):
         xlab = self.k_xlabel(traces) if traces or not cols else 'Time (min)'
         groups = list(dict.fromkeys(r[3] for r in timed))
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
+        no_eps = []
         for name in groups:
             sel = [r for r in timed if r[3] == name]
             for j, wl in enumerate(wls):
@@ -1819,8 +1962,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 a = np.array([r[2][j] for r in sel], float)
                 if self.k_norm.isChecked() and len(a) and a[0] != 0 and a[0] == a[0]:
                     a = a / a[0]
-                elif self.k_conc.isChecked():               # Beer-Lambert: µM
-                    a = a / (self.k_eps.value() * self.k_path.value()) * 1e6
+                elif self.k_conc.isChecked():               # Beer-Lambert: µM, with this wavelength's ε
+                    eps = self.k_wls.eps_at(wl)
+                    if not eps:
+                        no_eps.append(f'{wl:g}')
+                        continue
+                    a = a / (eps * self.k_path.value()) * 1e6
                 series.append((f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm', COLORS[k % len(COLORS)], t, a))
                 k += 1
         lo_i, hi_i = self.k_interval()
@@ -1876,7 +2023,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 msg = 'Tick the spectra of a series in the list, or open a kinetics table (CSV: time, values)'
             elif not wls:
                 msg = ('Choose a wavelength for the plot: type one or more above (e.g. 450, 520),\n'
-                       'or click the spectra in the Spectra tab and press "Use in kinetics".\n'
+                       'or click the spectra in the Spectra tab and press "Use in analysis".\n'
                        'Then, if you like, limit the time / pH / condition range with "only from … to".')
             else:
                 msg = (f'No spectrum has a value for "{xlab}": name the files like …_t30min / …_pH7,\n'
@@ -1887,7 +2034,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.paper() and (timed or cols):
             paper_axes(c, invert=self.options().deriv == 2)
         if (timed or cols) and ax_res is None:              # with residuals under it: the two fill the area together
-            set_aspect(c, self.plot_aspect())
+            set_aspect(c, self.kin_aspect())
         if timed or cols:
             text_axes(c, self.text_style())
         c.draw_idle()
@@ -1900,8 +2047,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if cols:
             note += ('   ' if note else '') + (f'{len(cols)} table column{"s" * (len(cols) > 1)} from CSV; '
                                                'wavelength columns on the right-hand nm axis.')
+        no_eps = sorted(set(no_eps), key=float)
         self.k_note.setText(i18n.tr(note) + (f'   {missing} spectra have no value for x and are left out of the plot.'
-                                    if missing else ''))
+                                    if missing else '')
+                            + (f'   Type ε for {", ".join(no_eps)} nm (Wavelengths) to plot it as a concentration.'
+                               if no_eps else ''))
 
     def fit_table(self, fits, unit):
         """(header, rows) of the fit results: one row per series, each parameter with its error, the derived values
@@ -2067,7 +2217,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def current_fits(self):
         """[(where, series label, FitResult)] of the fits on show."""
-        out = [('Kinetics', lab, r) for lab, r in getattr(self, '_kin_fits', [])]
+        out = [('Analysis', lab, r) for lab, r in getattr(self, '_kin_fits', [])]
         out += [('Map tab', lab, r) for lab, r in self.map_tab.side.fit_results]
         return out
 
@@ -2145,12 +2295,12 @@ class MainWindow(QtWidgets.QMainWindow):
         rows = self.kinetics_rows(self.all_traces()) if wls else []
         cols = self.table_columns()
         if not rows and not cols:
-            self.statusBar().showMessage('Nothing to export: tick spectra and type a wavelength in the Kinetics tab', 6000)
+            self.statusBar().showMessage('Nothing to export: tick spectra and add a wavelength in the Analysis tab', 6000)
             return
-        path = self._ask_save('Export the kinetics table', self._default_name('kinetics.csv'), 'CSV (*.csv)')
+        path = self._ask_save('Export the analysis table', self._default_name('analysis.csv'), 'CSV (*.csv)')
         if path:
             spectra.write_table_csv(path, *self.kinetics_table(rows, wls, cols))
-            self.statusBar().showMessage(f'Saved the kinetics table to {path}', 8000)
+            self.statusBar().showMessage(f'Saved the analysis table to {path}', 8000)
 
     def save_figure(self):
         i = self.tabs.currentIndex()
@@ -2211,12 +2361,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit',
+                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
                 'col_map', 'col_rev', 'line_w', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
         s = theme.settings()
+        try:
+            self._k_custom = float(s.value('k_custom_aspect', 0.81))
+        except (TypeError, ValueError):
+            pass
+        self.k_aspect.setItemText(self.k_aspect.findData('custom'), f'Custom… ({self._k_custom:g})')
+        try:                                                # the wavelengths and their ε, as last time
+            self.k_wls.setValue(json.loads(s.value('options/k_wl_rows', '[]')))
+        except (TypeError, ValueError):
+            pass
         for name, w in (('variable', self.k_var), ('fit', self.k_fit)):   # their groups keep the others in step
             v = s.value(f'options/{name}')
             if isinstance(v, (list, tuple)) and len(v) == len(w.state()):
@@ -2245,6 +2404,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _save_settings(self):
         s = theme.settings()
+        s.setValue('options/k_wl_rows', json.dumps(self.k_wls.value()))
         s.setValue('options/variable', list(self.k_var.state())); s.setValue('options/fit', list(self.k_fit.state()))
         for name in self.SETTINGS:
             w = getattr(self, name)
@@ -2276,7 +2436,7 @@ time, values).<br><br>
 (early) to dark (late). Layout "Panel per series" puts each cell in its own panel; File &gt; Export each series writes a
 CSV per cell. Each cell is its own series against the run time stored with each scan (x: "Time - automatic" or
 "kinetics run"). The run's baselines are a branch of their own, hidden like cell blanks; time traces made in the Cary
-software (absorbance against time) are a branch too and appear in the Kinetics tab.
+software (absorbance against time) are a branch too and appear in the Analysis tab.
 <br><br>
 <b>Open</b>: Ctrl+O (files), Ctrl+Shift+O (every .DSW of a folder), File &gt; Open recent, or drop files / folders on the
 window. Ctrl+PgUp / Ctrl+PgDn replace the selected file by the previous / next one of its folder.<br><br>
@@ -2300,13 +2460,13 @@ the Map one for the wavelength and one for the moment / pH.<br><br>
 Gaussian (σ in nm); 1st or 2nd derivative by Savitzky-Golay (window, order) or finite differences. Each unmasked stretch
 is processed on its own. On a 2nd derivative the bands are minima: those are marked and listed. Everything else -
 Kinetics, Map, export - uses the processed spectra.<br><br>
-<b>Kinetics analysis</b> is in the Kinetics tab (and beside the Map), not on the Spectra tab: place the λ cursor on
-the spectra and press "Use in kinetics" to plot the value there against time, pH, the excitation wavelength, a number
+<b>Kinetics and other analysis</b> is in the Analysis tab (and beside the Map), not on the Spectra tab: place the λ cursor on
+the spectra and press "Use in analysis" to plot the value there against time, pH, the excitation wavelength, a number
 after a text in the names, or the list order.<br><br>
 <b>Fit</b> (Kinetics, Map): first order (A·e^(−kx)+C, decay or rise), first order without offset, two
 exponentials, second order, linear, or a titration curve (pKa). Optional x range. Results: each parameter ± its
 standard error, t½, R²; a ⚠ marks parameters the data do not determine. File &gt; Export the fit results.<br><br>
-<b>Kinetics</b> (Ctrl+K): empty until you choose a wavelength (type one or more, or "Use in kinetics" under the
+<b>Analysis</b> (Ctrl+K): empty until you choose a wavelength (type one or more, or "Use in analysis" under the
 spectra); "only from … to" keeps the spectra whose time / pH / … lies in that interval. Then the value at those
 wavelengths against the series variable over the ticked spectra,
 and the columns of kinetics tables you open (a CSV whose first column is time: tempo_min, time (h)…; wavelength
@@ -2325,7 +2485,7 @@ or minus a reference (right-click a spectrum &gt; Use as reference). <b>Isosbest
 spectra of a series cross the first one; the status bar gives each with how many cross and their spread (a wide
 spread: not a clean two-form change). <b>Bands…</b>: a spectrum as a sum of Gaussian / Lorentzian bands, fitted in
 energy (cm⁻¹) by default, with residuals and a table (centre, FWHM, area, share).<br><br>
-<b>Kinetics</b> extras: "As concentration" plots c = A / (ε·l) in µM; the fit's "shared" fits every series at once with
+<b>Analysis</b> extras: "As concentration" plots c = A / (ε·l) in µM; the fit's "shared" fits every series at once with
 that parameter in common (one k for all the cells, one pKa for all the wavelengths); residuals under the fit; the
 "Fit results" tab lists every series. <b>Arrhenius / Eyring…</b>: type the temperature of each fitted series - Ea, A,
 ΔH‡, ΔS‡, ΔG‡.<br><br>
@@ -2349,7 +2509,10 @@ the figure editor): open axes, ticks out, no grid, Arial in figures; a time seri
 (late) with its first spectrum orange and arrows at the bands that rise and fall; kinetics as grey markers (square,
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
 the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
-wavelengths with data (no masked cutoff region). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
+wavelengths with data (no masked cutoff region).
+<br><br><b>Analysis tab</b> (was Kinetics): the settings on the right - Wavelengths (a list: type λ and Add, "Add the
+λ cursor", "Add the λmax of the ticked spectra", or "Use in analysis" under the spectra; type each one's ε for "As
+concentration"), x axis, y axis, Plot (its own Plot shape). Font and axes come from the Spectra tab's Text &amp; axes.
 <br><br><b>Spectra tab layout</b>: the plot with the Abs range slider on its left and
 the wavelength slider below; the settings on the right in fold-up sections (Display, Lines &amp; colours, Peaks,
 Baseline &amp; subtract, Normalise, Smoothing &amp; derivative - click a title to open or close it; drag the bar

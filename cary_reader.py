@@ -322,20 +322,31 @@ def _extend_back(b, start, n, pos):
 
 
 def _run_length(f, i):
-    """Points in the run of pairs starting at float index i: x keeps its direction and steps within 5x of the first."""
+    """Points in the run of pairs starting at float index i: x keeps its direction and steps within 5x of the first.
+    Checked with numpy in growing chunks (a false start ends within the first one)."""
     step = f[i + 2] - f[i]
-    n, j = 1, i
-    while j + 3 < len(f):
-        x, y, xn = f[j], f[j + 1], f[j + 2]
-        if not (np.isfinite(y) and np.isfinite(xn)):
+    a = abs(step)
+    n, chunk = 1, 64
+    while True:
+        x = f[i + 2 * (n - 1)::2][:chunk + 1]               # pairs n-1 ... (their x), and their y next to them
+        y = f[i + 2 * (n - 1) + 1::2][:chunk + 1]
+        m = min(len(x), len(y))
+        if m < 2:
             break
-        d = xn - x
-        if d * step <= 0 or not (abs(step) / 5 <= abs(d) <= abs(step) * 5):
+        x, y = x[:m], y[:m]
+        d = np.diff(x)
+        with np.errstate(invalid='ignore'):
+            ok = np.isfinite(y[:-1]) & np.isfinite(x[1:]) & (d * step > 0) & (np.abs(d) >= a / 5) & (np.abs(d) <= a * 5)
+        bad = np.flatnonzero(~ok)
+        if len(bad):
+            n += int(bad[0])
             break
-        n += 1; j += 2
-    if j + 1 < len(f) and np.isfinite(f[j + 1]):            # the last pair has no following x to check against
-        return n
-    return n - 1
+        n += len(ok)
+        if m < chunk + 1:
+            break
+        chunk *= 4
+    last_y = i + 2 * (n - 1) + 1                            # the last pair has no following x to check against
+    return n if last_y < len(f) and np.isfinite(f[last_y]) else n - 1
 
 
 def _string(b, p):
@@ -346,9 +357,12 @@ def _string(b, p):
     if not 0 <= n <= 4096 or p + 4 + n > len(b):
         return None, p
     raw = b[p + 4:p + 4 + n]
-    if any(c < 32 and c not in (9, 10, 13) for c in raw):
+    if _CONTROL.search(raw):                                # control characters (but tab / line breaks): not text
         return None, p
     return raw.decode('latin-1').rstrip(), p + 4 + n
+
+
+_CONTROL = re.compile(rb'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 
 
 # ------------------------------------------------------------------------------------------------ CSV export

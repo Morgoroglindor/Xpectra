@@ -150,3 +150,18 @@ def test_sliders_and_empty_kinetics(app, dsw_file):
     m.row_slider.setValue(3); assert m.sel_row == 3 and 'Time (min) 60' in m.row_label.text()
     m.wl_slider.setValue(int(np.argmin(np.abs(m.grid - 500)))); assert m.sel_wl == pytest.approx(500, abs=1)
     w.close()
+
+
+def test_many_scans_drawn_as_one_collection(app, dsw_file):
+    import spectra_viewer
+    traces = [(f'Sample1_{k}', *spectrum(height=0.9 - 0.01 * k), '3/4/2026 12:25:33 PM') for k in range(1, 61)]
+    w = spectra_viewer.MainWindow([dsw_file('run.DSW', traces)])
+    w.redraw_now()
+    ax = w.spec_plot.ax
+    (lc,) = [c for c in ax.collections if isinstance(c, spectra_viewer.LineCollection)]
+    assert len(lc.get_segments()) == 60 and not [l for l in ax.lines if not l.get_label().startswith('_')]
+    assert ax.get_xlim() == pytest.approx((199.95, 800.07), abs=0.01)     # exactly the file's wavelengths
+    assert (w.ax_x.lo.value(), w.ax_x.hi.value()) == pytest.approx((199.95, 800.07), abs=0.06)
+    assert ax.get_ylim()[1] == pytest.approx(0.9, abs=0.1)
+    assert w.peak_table.rowCount() == 60
+    w.close()

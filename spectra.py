@@ -116,8 +116,23 @@ def masked(trace, x, y):
 
 
 def processed(trace, opts):
-    """(x ascending, y) after the display options; with opts.mask_over the masked() points are NaN."""
+    """(x ascending, y) after the display options; with opts.mask_over the masked() points are NaN. Kept with the
+    trace for each set of options (a redraw asks for every spectrum several times: plot, table, series plot, map);
+    the arrays are read-only - copy them to change them."""
+    key = tuple(sorted(opts.__dict__.items()))
+    cache = trace.__dict__.setdefault('_processed', {})
+    if key not in cache:
+        if len(cache) > 8:                                  # options change while you work: keep the recent ones
+            cache.pop(next(iter(cache)))
+        x, y = _processed(trace, opts)
+        x.flags.writeable = False; y.flags.writeable = False
+        cache[key] = (x, y)
+    return cache[key]
+
+
+def _processed(trace, opts):
     x, y = trace.sorted()
+    x = x.copy()
     y = y.copy()
     if opts.mask_over:
         y[masked(trace, x, y)] = np.nan

@@ -14,6 +14,7 @@ import re
 import sys
 
 import numpy as np
+from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
@@ -36,6 +37,7 @@ COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E3
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
 PEAK_HEADER = ['Spectrum', 'Type', 'λmax (nm)', 'Value at λmax', 'Value at cursor', 'Peaks (nm)']
 KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'))
+MANY_LINES = 40                                             # more spectra than this: drawn as one collection (fast)
 MAX_PEAK_LABELS = 6                                         # label the peaks of at most this many spectra
 ROLE_TRACE = QtCore.Qt.ItemDataRole.UserRole
 
@@ -78,7 +80,7 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         theme.register_window(self)
         self.setAcceptDrops(True)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(f'{APP_NAME} {__version__}')       # which copy is running
         if not theme.restore_geometry(self, 'viewer'):
             self.resize(1400, 880)
         self.files = []                                     # CaryFile, in the order of the list
@@ -384,7 +386,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         self.cursor_slider.setMinimumWidth(220)
         self.cursor_slider.setToolTip('Move the λ cursor (0.5 nm steps); the table and the series plot follow')
+        self.cursor_slider.setTracking(False)               # redraw on release; the value shows while dragging
         self.cursor_slider.valueChanged.connect(lambda v: self.set_cursor(v / 2))
+        self.cursor_slider.sliderMoved.connect(self._cursor_dragged)
         crow.addWidget(self.cursor_slider, 1)
         crow.addWidget(QtWidgets.QLabel('average over'))
         self.cursor_win = spin(0, 50, 0, 1, 1, ' nm', 88)
@@ -503,17 +507,25 @@ class MainWindow(QtWidgets.QMainWindow):
                 errors.append(f'{p}: not found')
         opened, tables = 0, 0
         known = {os.path.normcase(os.path.abspath(f.path)) for f in self.files}
-        for p in todo:
-            if os.path.normcase(os.path.abspath(p)) in known:
-                continue
-            try:
-                f = cary_reader.read(p)
-            except Exception as e:                          # a damaged or foreign file: say which, keep the rest
-                applog.log.warning('Could not open %s: %s', p, e)
-                errors.append(f'{os.path.basename(p)}: {e}')
-                continue
-            self._add_file(f); opened += 1
-            tables += isinstance(f, cary_reader.TableFile)
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)     # big files: show it is working
+        try:
+            for p in todo:
+                if os.path.normcase(os.path.abspath(p)) in known:
+                    continue
+                self.statusBar().showMessage(f'Reading {os.path.basename(p)} …')
+                QtWidgets.QApplication.processEvents()
+                try:
+                    f = cary_reader.read(p)
+                except Exception as e:                      # a damaged or foreign file: say which, keep the rest
+                    applog.log.warning('Could not open %s: %s', p, e)
+                    errors.append(f'{os.path.basename(p)}: {e}')
+                    continue
+                self._add_file(f); opened += 1
+                tables += isinstance(f, cary_reader.TableFile)
+                applog.log.info('Opened %s: %d spectra, %d time traces', p, len(f.entries) - len(getattr(f, 'columns', [])),
+                                len(getattr(f, 'columns', [])))
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
         if tables and tables == opened:                     # only kinetics tables: that is where they show
             self.tabs.setCurrentIndex(1)
         if todo:
@@ -778,8 +790,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not has:
             return
         ax = c.ax
-        xs = [p.dataLim.intervalx for p in c.panels]
-        self.ax_x.show_range((min(a for a, _b in xs), max(b for _a, b in xs)), ax.get_xlim())
+        self.ax_x.show_range(getattr(c, 'data_x', ax.get_xlim()), ax.get_xlim())     # bounds: the files' wavelengths
         names = [p.get_ylabel() or f'panel {i + 1}' for i, p in enumerate(c.panels)]
         if [self.ax_panel.itemText(i) for i in range(self.ax_panel.count())] != names:
             self.ax_panel.blockSignals(True)
@@ -789,7 +800,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ax_panel.setVisible(len(names) > 1)
         i = max(self.ax_panel.currentIndex(), 0)
         p = c.panels[i]
-        lo, hi = p.dataLim.intervaly
+        lo, hi = getattr(p, 'data_y', None) or p.get_ylim()      # the data's range (kept by _draw_group)
         pad = 0.25 * ((hi - lo) or abs(hi) or 1.0)
         self.ax_y.label.setText(p.get_ylabel().split(' (')[0][:14] or 'Y')
         span = abs(hi - lo) or 1.0
@@ -812,6 +823,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if on:
             self.spec_plot.auto_y()
             self.redraw()
+
+    def _cursor_dragged(self, v):
+        self.cursor_spin.blockSignals(True); self.cursor_spin.setValue(v / 2); self.cursor_spin.blockSignals(False)
+        self.st_cursor.setText(f'λ {v / 2:.1f} nm')
 
     def step_cursor(self, d):
         if self.cursor_wl is not None:
@@ -871,6 +886,10 @@ class MainWindow(QtWidgets.QMainWindow):
             rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
         order = {id(t): i for i, t in enumerate(traces)}     # list order (traces compare by value: use identity)
         rows.sort(key=lambda r: order[id(r[0])])
+        if traces:                                          # x: exactly the wavelengths of the files, no margins
+            xs = [spectra.processed(t, opts)[0] for t in traces]
+            c.data_x = (min(float(x[0]) for x in xs if len(x)), max(float(x[-1]) for x in xs if len(x)))
+            c.ax.set_xlim(c.data_x)
         panels = c.panels
         if traces:
             for ax in panels:
@@ -950,12 +969,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 heights.append(float(yy.max() - yy.min()))
         tallest = max(heights, default=1.0)
         step = self.offset.value() * (tallest or 1.0) if mode == 2 else 0.0
-        rows, placed, faint, spans, inside = [], [], [], [], []
+        rows, placed, faint, spans, inside, lines, every = [], [], [], [], [], [], []
         for i, (t, x, y) in enumerate(data):
             off = i * step
             col = self.colors.get(id(t), COLORS[0])
-            ax.plot(x, y + off, color=col, lw=1.3, label=t.label)
+            lines.append((x, y + off, col, t.label))
             inside.append(y[(x >= lo) & (x <= hi) & np.isfinite(y)] + off)
+            every.append(y[np.isfinite(y)] + off)
             gone = ~np.isfinite(y)
             if opts.mask_over and gone.any():               # the masked part, faint, on the same scale as the rest
                 full = spectra.processed(t, spectra.Options(**{**opts.__dict__, 'mask_over': False}))[1]
@@ -985,17 +1005,30 @@ class MainWindow(QtWidgets.QMainWindow):
                         ax.annotate(f'{wl:.0f}', (wl, a + off), xytext=(0, -12 if opts.deriv == 2 else 7),
                                     textcoords='offset points',
                                     ha='center', fontsize=8, color=col)
-        vals = np.concatenate(inside) if inside else np.array([])
-        if opts.deriv and len(vals):                        # a derivative: scale to the peak range, not the edge spikes
+        many = len(lines) > MANY_LINES                      # hundreds of scans (a kinetics run): one collection
+        if many:
+            ax.add_collection(LineCollection([np.column_stack([x, y]) for x, y, _c, _l in lines],
+                                             colors=[c for *_xy, c, _l in lines], linewidths=0.9), autolim=False)
+        else:
+            for x, y, col, label in lines:
+                ax.plot(x, y, color=col, lw=1.3, label=label)
+        # the y scale from the data drawn (a derivative: from the peak range, not the spikes at the cutoff edge)
+        vals = np.concatenate(inside if opts.deriv else every) if lines else np.array([])
+        if len(vals):
             a, b = float(vals.min()), float(vals.max())
             pad = 0.06 * (b - a or abs(b) or 1.0)
             ax.set_ylim(a - pad, b + pad)
+            if ax in self.spec_plot.panels:                 # the Y slider's bounds (a twin axis has none)
+                ax.data_y = (a, b)
         if faint:                                           # drawn after the scale is set: not part of it
-            if not opts.deriv:
-                ax.relim(); ax.autoscale_view()
             yl = ax.get_ylim()
-            for fx, fy, col in faint:
-                ax.plot(fx, fy, color=col, lw=0.7, alpha=0.3)
+            if many:
+                ax.add_collection(LineCollection([np.column_stack([fx, fy]) for fx, fy, _c in faint],
+                                                 colors=[c for *_xy, c in faint], linewidths=0.6, alpha=0.3),
+                                  autolim=False)
+            else:
+                for fx, fy, col in faint:
+                    ax.plot(fx, fy, color=col, lw=0.7, alpha=0.3, scalex=False, scaley=False)
             ax.set_ylim(yl)
             for a, b in _merge(spans):
                 ax.axvspan(a, b, color=theme.T['fig_grid'], alpha=0.25, lw=0, zorder=0)

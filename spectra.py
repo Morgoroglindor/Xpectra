@@ -336,7 +336,9 @@ def series_names(traces):
     for t in traces:
         k = trace_key(t)
         count[k] = count.get(k, 0) + 1
-    if len(count) > 1 and any(n > 1 for n in count.values()):
+    # several series when names really group: on average two scans or more each (a titration whose scans are named
+    # by their pH, with one pH measured twice, is still one series)
+    if len(count) > 1 and any(n > 1 for n in count.values()) and len(traces) >= 2 * len(count):
         return list(count)                                  # in order of first appearance
     return [None]
 
@@ -480,9 +482,12 @@ def series_matrix(traces, opts, source='auto', key=''):
 
 
 # ------------------------------------------------------------------------------------------------ CSV tables
-def write_spectra_csv(path, traces, opts):
-    """One wavelength column when all traces share their wavelengths, otherwise a (wavelength, y) pair per trace."""
+def write_spectra_csv(path, traces, opts, transform=None):
+    """One wavelength column when all traces share their wavelengths, otherwise a (wavelength, y) pair per trace.
+    transform(trace, x, y) -> y: what the display does on top of the processing (a difference spectrum)."""
     data = [processed(t, opts) for t in traces]
+    if transform is not None:
+        data = [(x, transform(t, x, y)) for t, (x, y) in zip(traces, data)]
     same = all(len(x) == len(data[0][0]) and np.allclose(x, data[0][0]) for x, _ in data)
     with open(path, 'w', newline='', encoding='utf-8') as fh:
         w = csv.writer(fh)

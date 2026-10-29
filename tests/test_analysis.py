@@ -127,3 +127,55 @@ def test_arrhenius_and_eyring_recover_their_parameters():
     ks = fitting.KB_H * T * np.exp(-50 / fitting.R_GAS) * np.exp(-60e3 / (fitting.R_GAS * T))
     e = fitting.eyring(T, ks)
     assert e['ΔH‡ (kJ/mol)'][0] == pytest.approx(60, rel=1e-9) and e['ΔS‡ (J/mol/K)'][0] == pytest.approx(-50, rel=1e-6)
+
+
+def _two_forms(n=9, noise=0.0, seed=0):
+    """A -> B: n spectra mixing two bands (crossing at one wavelength), as a titration or a kinetics run would."""
+    rng = np.random.default_rng(seed)
+    grid = np.arange(300, 701, 1.0)
+    a = np.exp(-((grid - 450) / 40) ** 2)
+    b = 0.8 * np.exp(-((grid - 560) / 45) ** 2)
+    f = np.linspace(0, 1, n)[:, None]
+    return grid, (1 - f) * a + f * b + rng.normal(0, noise, (n, len(grid)))
+
+
+def test_isosbestic_point_of_two_forms():
+    import analysis
+    grid, Z = _two_forms(noise=0.001)
+    pts = analysis.isosbestic_points(grid, Z)
+    assert len(pts) == 1
+    a = lambda x: np.exp(-((x - 450) / 40) ** 2) - 0.8 * np.exp(-((x - 560) / 45) ** 2)
+    xs = grid[(grid > 450) & (grid < 560)]
+    true = xs[np.argmin(np.abs(a(xs)))]
+    assert pts[0].wavelength == pytest.approx(true, abs=1.5) and pts[0].crossings == pts[0].of == 8
+    grid3, Z3 = _two_forms()
+    Z3[4:] += 0.3 * np.exp(-((grid3 - 520) / 20) ** 2) * np.linspace(0, 1, 5)[:, None]   # a third form: no point
+    third = analysis.isosbestic_points(grid3, Z3)              # a third form: no sharp point, a wide spread
+    assert all(p.spread > 20 * pts[0].spread for p in third)
+
+
+def test_bands_recovered_in_nm_and_in_energy():
+    import analysis
+    x = np.arange(350, 700, 1.0)
+    y = 0.5 * np.exp(-4 * np.log(2) * ((x - 450) / 50) ** 2) + 0.3 * np.exp(-4 * np.log(2) * ((x - 540) / 60) ** 2) + 0.02
+    r = analysis.fit_bands(x, y, 2, baseline='const')
+    assert r.r2 > 0.9999 and not r.error
+    assert [b['centre (nm)'] for b in r.bands] == pytest.approx([450, 540], abs=0.5)
+    assert [b['FWHM (nm)'] for b in r.bands] == pytest.approx([50, 60], abs=0.5)
+    nu = 1e7 / x                                                # bands Gaussian in energy
+    y = 0.4 * np.exp(-4 * np.log(2) * ((nu - 21000) / 3000) ** 2)
+    r = analysis.fit_bands(x, y, 1, energy=True, baseline='none')
+    assert r.bands[0]['centre (cm⁻¹)'] == pytest.approx(21000, rel=1e-3)
+    assert r.bands[0]['centre (nm)'] == pytest.approx(1e7 / 21000, abs=0.5)
+    assert analysis.fit_bands(x[:5], y[:5], 2).error
+
+
+def test_svd_counts_the_species():
+    import analysis
+    grid, Z = _two_forms(n=20, noise=0.001)
+    r = analysis.svd(grid, Z)
+    assert r.species == 2 and r.explained[:2].sum() > 99.9
+    Z[:, :10] = np.nan                                          # masked wavelengths are left out
+    assert len(analysis.svd(grid, Z).grid) == len(grid) - 10
+    with pytest.raises(ValueError):
+        analysis.svd(grid, Z[:1])

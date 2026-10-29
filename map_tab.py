@@ -58,6 +58,14 @@ class MapTab(QtWidgets.QWidget):
         self.between = QtWidgets.QComboBox(); self.between.addItems(['Steps', 'Interpolated'])
         self.between.setToolTip('Steps: each spectrum is a band of the map. Interpolated: smooth between neighbours.')
         h.addWidget(self.between)
+        self.minus_first = QtWidgets.QCheckBox('minus first')
+        self.minus_first.setToolTip('Difference map: every spectrum minus the first of the series')
+        self.minus_first.toggled.connect(lambda *_: self.draw_again())
+        h.addWidget(self.minus_first)
+        b = QtWidgets.QPushButton('Components (SVD)…')
+        b.setToolTip('Singular value decomposition of the map: how many species, their spectra and their profiles')
+        b.clicked.connect(self.open_svd)
+        h.addWidget(b)
         h.addStretch(1)
         v.addWidget(bar)
         note = QtWidgets.QLabel('Uses the ticked spectra and the display options of the Spectra tab (smoothing, '
@@ -138,6 +146,8 @@ class MapTab(QtWidgets.QWidget):
         sel = self._selected(traces)
         self.values, self.grid, self.Z, self.members = self._matrix(sel, opts) if sel else (
             np.array([]), np.array([]), np.zeros((0, 0)), [])
+        if self.minus_first.isChecked() and len(self.values):
+            self.Z = self.Z - self.Z[0]
         for w in (self.wl_slider, self.row_slider):
             w.setEnabled(len(self.values) > 0)
         if not len(self.values):
@@ -245,6 +255,19 @@ class MapTab(QtWidgets.QWidget):
         if len(self.values):
             self.sel_row = min(i, len(self.values) - 1)
             self.draw_again()
+
+    def open_svd(self):
+        if len(self.values) < 2:
+            self.win.statusBar().showMessage('The map needs two spectra or more', 5000); return
+        from analysis_dialogs import SVDDialog
+        source, key = self.picker.state()
+        try:
+            dlg = SVDDialog(self.choice.currentText() or 'the map', self.values, self.grid, self.Z,
+                            spectra.variable_label(source, key), '', self)
+        except ValueError as e:
+            self.win.statusBar().showMessage(str(e), 6000); return
+        theme.register_window(dlg)
+        dlg.exec()
 
     def _norm(self, Z):
         fin = Z[np.isfinite(Z)]

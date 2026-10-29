@@ -215,3 +215,22 @@ def test_kinetics_concentration_fit_table_and_arrhenius(app, dsw_file):
     d = ArrheniusDialog(fits, 'min')
     assert 'Ea (kJ/mol) = 75' in d.results.text()
     d.close(); w.close()
+
+
+def test_difference_spectra_isosbestic_and_dialogs(app, dsw_file):
+    import spectra_viewer
+    from analysis_dialogs import BandsDialog, SVDDialog
+    traces = [(f'Sample1_{k}', *spectrum(height=0.9 - 0.1 * k), '3/4/2026 12:25:33 PM') for k in range(4)]
+    w = spectra_viewer.MainWindow([dsw_file('run.DSW', traces)])
+    w.diff_mode.setCurrentIndex(w.diff_mode.findData('first')); w.redraw_now()
+    ys = [l.get_ydata() for l in w.spec_plot.ax.lines if not l.get_label().startswith('_')]
+    assert np.nanmax(np.abs(ys[0])) == pytest.approx(0, abs=1e-9)          # the first minus itself
+    assert w.spec_plot.ax.get_ylabel().startswith('Δ')
+    w.diff_mode.setCurrentIndex(0); w.iso_on.setChecked(True); w.redraw_now()
+    assert hasattr(w, '_isosbestic')
+    x, y = spectra_viewer.spectra.processed(w.all_traces()[0], w.options())
+    d = BandsDialog('s', x, y, 300, 700, 'Abs', w); d.close()
+    grid = np.arange(300, 701, 2.0)
+    d = SVDDialog('m', np.arange(5.0), grid, np.array([np.exp(-((grid - 450) / 40) ** 2) * (1 - 0.1 * k) for k in range(5)]),
+                  'Time', '', w); d.close()
+    w.close()

@@ -320,6 +320,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.peak_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.peak_hi = spin(100, 3300, 900, 5, 0, ' nm', 88)
         self.peak_lo.setToolTip('Peak search range (also for λmax): below ~250 nm the solvent usually takes over')
         self.legend_on = QtWidgets.QCheckBox('Legend'); self.legend_on.setChecked(True)
+        self.iso_on = QtWidgets.QCheckBox('Isosbestic')
+        self.iso_on.setToolTip('Mark the isosbestic points of each series: wavelengths where (nearly) all its spectra cross\n'
+                               'the first one - one form turning into another with no third. Overlay / Normalize only.')
+        self.diff_mode = QtWidgets.QComboBox()
+        for k_, t_ in (('none', 'nothing'), ('first', 'the first of each series'), ('ref', 'the reference spectrum')):
+            self.diff_mode.addItem(t_, k_)
+        self.diff_mode.setToolTip('Difference spectra: subtract the first spectrum of each series (what appears / goes\n'
+                                  'away), or a reference spectrum (right-click a spectrum in the list > Use as reference)')
         self.mask_over = QtWidgets.QCheckBox('Mask cutoff / scatter'); self.mask_over.setChecked(True)
         self.mask_over.setToolTip('Leave out what is not the sample\'s spectrum, drawn faintly and not used for λmax,\n'
                                   'peaks, kinetics, the scale or the exported spectra:\n'
@@ -332,7 +340,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.mask_over],
                    [self.peaks_on, QtWidgets.QLabel('prominence'), self.prom_pct, QtWidgets.QLabel('in'), self.peak_lo,
                     QtWidgets.QLabel('–'), self.peak_hi, QtWidgets.QLabel('Normalise in'), self.norm_lo,
-                    QtWidgets.QLabel('–'), self.norm_hi],
+                    QtWidgets.QLabel('–'), self.norm_hi, self.iso_on, QtWidgets.QLabel('Subtract'), self.diff_mode],
                    [QtWidgets.QLabel('Smoothing'), self.sm_method, QtWidgets.QLabel('window'), self.sm_window,
                     QtWidgets.QLabel('order'), self.sm_poly, QtWidgets.QLabel('σ'), self.sm_sigma,
                     QtWidgets.QLabel('Derivative'), self.deriv, QtWidgets.QLabel('by'), self.deriv_method]]
@@ -349,7 +357,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._base_fields()
         for wdg in (self.offset, self.zero_wl, self.zero_wl2, self.norm_lo, self.norm_hi, self.prom_pct, self.peak_lo, self.peak_hi):
             wdg.valueChanged.connect(lambda *_: self.redraw())
-        for wdg in (self.peaks_on, self.legend_on, self.mask_over):
+        self.diff_mode.currentIndexChanged.connect(lambda *_: self.redraw())
+        for wdg in (self.peaks_on, self.legend_on, self.mask_over, self.iso_on):
             wdg.toggled.connect(lambda *_: self.redraw())
         v.addWidget(bar)
 
@@ -404,6 +413,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_win.setToolTip('0 = the value at the cursor (interpolated); otherwise the mean over this width')
         self.cursor_win.valueChanged.connect(lambda *_: self.redraw())
         crow.addWidget(self.cursor_win)
+        bb = QtWidgets.QPushButton('Bands…')
+        bb.setToolTip('Fit the selected spectrum (in the list) as a sum of Gaussian / Lorentzian bands')
+        bb.clicked.connect(self.open_bands); crow.addWidget(bb)
         b = QtWidgets.QPushButton('Use in kinetics')
         b.setToolTip('Add the cursor wavelength to the Kinetics tab (plot, fit) and open it')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
@@ -786,6 +798,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def _tree_menu(self, pos):
         m = QtWidgets.QMenu(self)
         m.addAction('Tick only the selected', self.tick_selected)
+        it = self.tree.itemAt(pos)
+        t = it.data(0, ROLE_TRACE) if it is not None else None
+        if isinstance(t, cary_reader.Trace):
+            m.addAction('Use as reference spectrum (Subtract)', lambda t=t: self.set_reference(t))
+            m.addAction('Bands of this spectrum…', lambda t=t: self.open_bands(t))
         m.addAction('Close the selected files', self.close_selected)
         m.addSeparator()
         m.addAction('Show in folder', self._reveal)
@@ -1042,6 +1059,9 @@ class MainWindow(QtWidgets.QMainWindow):
         Returns their peak-table rows (trace, (lambda max, value), value at cursor, peaks)."""
         mode = self.mode.currentIndex()                     # 0 overlay, 1 normalize, 2 stack
         data = [(t, *spectra.processed(t, opts)) for t in traces]
+        sub = self._subtractor(traces, opts)
+        if sub is not None:                                 # difference spectra
+            data = [(t, x, sub(t, x, y)) for t, x, y in data]
         heights = []                                        # inside the peak range: an edge spike sets no spacing
         for _t, x, y in data:
             yy = y[(x >= lo) & (x <= hi) & np.isfinite(y)]
@@ -1112,9 +1132,103 @@ class MainWindow(QtWidgets.QMainWindow):
             ax.set_ylim(yl)
             for a, b in _merge(spans):
                 ax.axvspan(a, b, color=theme.T['fig_grid'], alpha=0.25, lw=0, zorder=0)
-        unit = spectra.y_label(traces[0], opts) if traces else ''
+        if self.iso_on.isChecked() and mode != 2:
+            self._mark_isosbestic(ax, data)
+        unit = ('Δ ' if sub is not None else '') + (spectra.y_label(traces[0], opts) if traces else '')
         ax.set_ylabel(unit + {0: '', 1: ' (normalised)', 2: ' (stacked)'}[mode])
         return rows
+
+    def set_reference(self, t):
+        self.ref_trace = t
+        i = self.diff_mode.findData('ref')
+        self.statusBar().showMessage(f'Reference spectrum: {t.label}', 6000)
+        if self.diff_mode.currentIndex() == i:
+            self.redraw()
+        else:
+            self.diff_mode.setCurrentIndex(i)
+
+    def _subtractor(self, traces, opts):
+        """transform(trace, x, y) -> y minus its reference (the first spectrum of its series, or the reference
+        spectrum), interpolated on its wavelengths; None when nothing is subtracted."""
+        mode = self.diff_mode.currentData()
+        if mode == 'ref':
+            ref = getattr(self, 'ref_trace', None)
+            if ref is None:
+                self.statusBar().showMessage('Right-click a spectrum in the list > Use as reference spectrum', 6000)
+                return None
+            refs = {None: spectra.processed(ref, opts)}
+            key = lambda t: None
+        elif mode == 'first':                               # the first by time / pH / ... (else the list's first)
+            key = _series_of(traces)
+            refs = {}
+            for t, _x, _y in self._in_series_order([(t, None, None) for t in traces]):
+                refs.setdefault(key(t), spectra.processed(t, opts))
+        else:
+            return None
+
+        def transform(t, x, y):
+            rx, ry = refs.get(key(t), (None, None))
+            if rx is None:
+                return y
+            ok = np.isfinite(ry)
+            if ok.sum() < 2:
+                return y
+            r = np.interp(x, rx[ok], ry[ok], left=np.nan, right=np.nan)
+            return y - r
+        return transform
+
+    def _in_series_order(self, items):
+        """(trace, ...) items sorted by the series variable (the Kinetics tab's x: time, pH, ...); items without a
+        value keep their place after the others."""
+        source, key = self.k_var.state()
+        traces = [it[0] for it in items]
+        source = spectra.resolve_source(traces, source)
+        if source in ('order', 'clock'):
+            return list(items)
+        vals = [spectra.series_x(t, source, None, key) for t in traces]
+        if all(v is None for v in vals):
+            return list(items)
+        order = sorted(range(len(items)), key=lambda i: (vals[i] is None, vals[i] if vals[i] is not None else 0, i))
+        return [items[i] for i in order]
+
+    def _mark_isosbestic(self, ax, data):
+        """The isosbestic points of each series (3 spectra or more) as crosses with their wavelength."""
+        import analysis
+        found = []
+        groups = {}
+        key = _series_of([t for t, _x, _y in data])
+        for t, x, y in self._in_series_order(data):
+            groups.setdefault(key(t), []).append((x, y))
+        for key, members in groups.items():
+            if len(members) < 3:
+                continue
+            grid = members[0][0]
+            Z = np.array([np.interp(grid, x, y, left=np.nan, right=np.nan) for x, y in members])
+            for p in analysis.isosbestic_points(grid, Z):
+                ax.plot([p.wavelength], [p.value], 'x', color=theme.T['fig_fg'], ms=10, mew=2, zorder=15)
+                ax.annotate(f'{p.wavelength:.0f}', (p.wavelength, p.value), xytext=(6, 6), textcoords='offset points',
+                            fontsize=8, color=theme.T['fig_fg'], fontweight='bold', zorder=15)
+                found.append(f'{p.wavelength:.1f} nm ({p.crossings}/{p.of} cross, spread ±{p.spread:.3g})')
+        self._isosbestic = found
+        self.statusBar().showMessage('Isosbestic points: ' + (', '.join(found) if found else 'none found'), 8000)
+
+    def open_bands(self, t=None):
+        """Band deconvolution of a spectrum: the one given, the one selected in the list, or the first ticked."""
+        if not isinstance(t, cary_reader.Trace):
+            it = self.tree.currentItem()
+            t = it.data(0, ROLE_TRACE) if it is not None else None
+            if not isinstance(t, cary_reader.Trace):
+                ticked = self.all_traces()
+                t = ticked[0] if ticked else None
+        if t is None:
+            self.statusBar().showMessage('Open or select a spectrum first', 5000); return
+        from analysis_dialogs import BandsDialog
+        opts = self.options()
+        x, y = spectra.processed(t, opts)
+        lo, hi = sorted((self.peak_lo.value(), self.peak_hi.value()))
+        dlg = BandsDialog(t.label, x, y, lo, hi, spectra.y_label(t, opts), self)
+        theme.register_window(dlg)
+        dlg.exec()
 
     def _fill_peak_table(self, rows):
         tb = self.peak_table
@@ -1411,7 +1525,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage('Nothing to export: tick some spectra', 5000); return
         path = self._ask_save('Export the ticked spectra', self._default_name('spectra.csv'), 'CSV (*.csv)')
         if path:
-            spectra.write_spectra_csv(path, tr, self.options())
+            spectra.write_spectra_csv(path, tr, self.options(), self._subtractor(tr, self.options()))
             self.statusBar().showMessage(f'Saved {len(tr)} spectra to {path}', 8000)
 
     def export_peaks(self):
@@ -1625,6 +1739,13 @@ def add_recent(path):
     path = os.path.abspath(path)
     lst = [p for p in recent_files() if os.path.normcase(p) != os.path.normcase(path)]
     theme.settings().setValue('recent', [path] + lst[:7])
+
+
+def _series_of(traces):
+    """trace -> its series, as series_names groups them (one series when no name repeats, e.g. scans named by pH)."""
+    if spectra.series_names(traces) == [None]:
+        return lambda t: None
+    return spectra.trace_key
 
 
 class Branch:

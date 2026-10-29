@@ -32,6 +32,8 @@ class Options:
     deriv_method: str = 'sg'                                # DERIV_METHODS: Savitzky-Golay or finite differences
     zero_on: bool = False                                   # subtract the absorbance at zero_wl (scattering / drift)
     zero_wl: float = 800.0
+    baseline: str = ''                                      # BASELINES ('' = 'point' when zero_on, else none)
+    zero_wl2: float = 700.0                                 # the second wavelength of 'range' / 'line'
     normalize: bool = False                                 # divide by the maximum inside [norm_lo, norm_hi]
     norm_lo: float = 250.0
     norm_hi: float = 800.0
@@ -143,14 +145,42 @@ def _processed(trace, opts):
         for a, b in zip(edges[::2], edges[1::2]):           # each unmasked stretch on its own
             out[a:b] = _smooth_derive(x[a:b], y[a:b], opts)
         y = out
-    if opts.zero_on and not opts.deriv:                     # a derivative has no offset to remove
-        y = y - abs_at(x, y, opts.zero_wl)
+    mode = opts.baseline or ('point' if opts.zero_on else 'none')
+    if mode != 'none' and not opts.deriv:                   # a derivative has no offset to remove
+        y = y - baseline_of(x, y, mode, opts.zero_wl, opts.zero_wl2)
     if opts.normalize:
         m = (x >= min(opts.norm_lo, opts.norm_hi)) & (x <= max(opts.norm_lo, opts.norm_hi)) & np.isfinite(y)
         top = (np.max(np.abs(y[m])) if opts.deriv else np.max(y[m])) if m.any() else np.nan
         if np.isfinite(top) and top != 0:
             y = y / top
     return x, y
+
+
+BASELINES = (('none', 'None'), ('point', 'At λ'), ('range', 'Mean over λ₁–λ₂'), ('line', 'Line λ₁ → λ₂'))
+BASE_HALF = 2.0                                             # nm each side averaged at a 'line' end
+
+
+def baseline_of(x, y, mode, wl1, wl2):
+    """What a spectrum's baseline correction subtracts: 'point' the value at wl1; 'range' the mean over wl1..wl2 (a
+    flat region, e.g. 700-800 nm: less noisy than one point); 'line' the straight line through the means at wl1 and
+    wl2 (+- BASE_HALF nm) - a sloping offset from scattering or lamp drift, e.g. under a band from 350 to 650 nm.
+    0 when the wavelengths are outside the scan."""
+    if mode == 'point':
+        v = abs_at(x, y, wl1)
+        return 0.0 if math.isnan(v) else v
+    lo, hi = sorted((wl1, wl2))
+    if mode == 'range':
+        m = (x >= lo) & (x <= hi) & np.isfinite(y)
+        return float(np.mean(y[m])) if m.any() else 0.0
+    if mode == 'line':
+        def mean_at(w):
+            m = (x >= w - BASE_HALF) & (x <= w + BASE_HALF) & np.isfinite(y)
+            return float(np.mean(y[m])) if m.any() else math.nan
+        a, b = mean_at(wl1), mean_at(wl2)
+        if math.isnan(a) or math.isnan(b) or wl1 == wl2:
+            return 0.0
+        return a + (b - a) * (x - wl1) / (wl2 - wl1)
+    return 0.0
 
 
 def _odd_window(w, n, poly=0):
@@ -290,13 +320,21 @@ def series_key(name):
     return _SERIES.sub('', name.strip()) or name.strip()
 
 
+def trace_key(t):
+    """The series of a scan: series_key of its name, and for fluorescence its excitation wavelength too (the same
+    samples measured at Ex 480 and Ex 531 are two series)."""
+    k = series_key(t.name)
+    ex = getattr(t, 'excitation', None) if getattr(t, 'kind', '') == 'fluorescence' else None
+    return f'{k} · Ex ≈{5 * round(ex / 5):g}' if ex else k     # 530 and 531 nm (as the instrument writes it): one series
+
+
 def series_names(traces):
-    """Kinetics series: one per series_key when there are several keys and a key comes back (multi-cell runs save
+    """Kinetics series: one per trace_key when there are several keys and a key comes back (multi-cell runs save
     'reacao' and 'controle' in every file; a scanning-kinetics .BSK holds Sample1_1, Sample2_1, Sample1_2, ... - one
-    series per cell), else one series ([None]) for everything."""
+    series per cell; a fluorescence titration at two excitations - one per Ex), else one series ([None])."""
     count = {}
     for t in traces:
-        k = series_key(t.name)
+        k = trace_key(t)
         count[k] = count.get(k, 0) + 1
     if len(count) > 1 and any(n > 1 for n in count.values()):
         return list(count)                                  # in order of first appearance
@@ -307,22 +345,31 @@ def series_names(traces):
 VARIABLES = (('auto', 'Time - automatic'), ('run', 'Time - kinetics run (.BSK [Time])'),
              ('name', 'Time - file name (…_t30min)'),
              ('scan', 'Time - scan name (controle_50), else file name'), ('clock', 'Time - collection time'),
-             ('ph', 'pH - file name (…_pH7)'), ('ex', 'Excitation wavelength'), ('em', 'Emission wavelength'),
+             ('ph', 'pH - scan name (7.2), else file name (…_pH7, ph_2-2)'), ('ex', 'Excitation wavelength'),
+             ('em', 'Emission wavelength'), ('scannum', 'The scan name as a number (7.2, 0.25, …)'),
              ('custom', 'Number after a text (type it)'), ('order', 'Order in the list'))
-_PH = re.compile(r'(?:^|[_\-\s])pH\s*[=_]?\s*(\d+(?:[.,]\d+)?)', re.I)
+# A number in a name: 7, 7.2, 7,2 - and 7-2 / 0-25 (a dash before one or two digits is a decimal point in this lab's
+# names: ph_2-2 = pH 2.2, H3PO4_0-25 = 0.25 M; a range such as Em475-900 has more digits and stays 475).
+_NUM = r'(\d+(?:[.,]\d+|-\d{1,2}(?!\d))?)'
+_PH = re.compile(r'(?:^|[_\-\s])pH\s*[=_]?\s*' + _NUM, re.I)
+_BARE = re.compile(r'^\s*(-?\d+(?:[.,]\d+)?)\s*$')
+
+
+def _num(text):
+    return float(text.replace(',', '.').replace('-', '.'))
 
 
 def number_after(text, key):
     """The number written right after `key` in text ('Ex' in 'B4Beet_Ex521_...' -> 521); None if there is none."""
     if not key:
         return None
-    m = re.search(re.escape(key) + r'\s*[=_]?\s*(-?\d+(?:[.,]\d+)?)', text, re.I)
-    return float(m.group(1).replace(',', '.')) if m else None
+    m = re.search(re.escape(key) + r'\s*[=_]?\s*' + _NUM, text, re.I)
+    return _num(m.group(1)) if m else None
 
 
 def variable_label(source, key=''):
     return {'ph': 'pH', 'ex': 'Excitation (nm)', 'em': 'Emission (nm)', 'order': 'Spectrum no.',
-            'custom': key or 'Value'}.get(source, 'Time (min)')
+            'scannum': 'Value (scan name)', 'custom': key or 'Value'}.get(source, 'Time (min)')
 
 
 def series_x(trace, source='name', first=None, key=''):
@@ -338,9 +385,14 @@ def series_x(trace, source='name', first=None, key=''):
         return t if t is not None else time_from_name(trace.path or trace.name)
     if source == 'name':
         return time_from_name(trace.path or trace.name)
-    if source == 'ph':
+    if source in ('ph', 'scannum'):                         # a scan named by its value: '7.2', '0.9'
+        m = _BARE.match(trace.name)
+        if m:
+            return float(m.group(1).replace(',', '.'))
+        if source == 'scannum':
+            return None
         m = _PH.search(stem) or _PH.search(trace.name)
-        return float(m.group(1).replace(',', '.')) if m else None
+        return _num(m.group(1)) if m else None
     if source in ('ex', 'em'):
         v = getattr(trace, 'excitation' if source == 'ex' else 'emission', None)
         return v if v is not None else number_after(stem, 'Ex' if source == 'ex' else 'Em')
@@ -375,7 +427,7 @@ def kinetics(traces, wavelengths, opts, source='auto', window=0.0, key=''):
     source = resolve_source(traces, source)
     groups = series_names(traces)
     name_key = key
-    key = (lambda t: None) if groups == [None] else (lambda t: series_key(t.name))
+    key = (lambda t: None) if groups == [None] else trace_key
     first = {}
     for t in traces:
         if t.collected is not None:

@@ -119,7 +119,7 @@ class MapTab(QtWidgets.QWidget):
         if not choices:
             return []
         _text, kind, s = choices[max(self.choice.currentIndex(), 0)]
-        return [t for t in traces if t.kind == kind and (s is None or spectra.series_key(t.name) == s)]
+        return [t for t in traces if t.kind == kind and (s is None or spectra.trace_key(t) == s)]
 
     def _matrix(self, traces, opts):
         source, key = self.picker.state()

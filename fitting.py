@@ -40,6 +40,13 @@ def _pka(x, low, high, pKa, n):
     return low + (high - low) / (1 + 10 ** (n * (pKa - x)))
 
 
+def _pka2(x, low, mid, high, pKa1, pKa2):
+    """A diprotic acid H2A / HA / A: the signal of each form weighted by its fraction."""
+    a = 10.0 ** np.clip(x - pKa1, -30, 30)
+    b = 10.0 ** np.clip(2 * x - pKa1 - pKa2, -60, 60)
+    return (low + mid * a + high * b) / (1 + a + b)
+
+
 # key: (label, formula, function, parameter names)
 MODELS = {
     'exp1': ('First order (exponential)', 'y = A·e^(−k·x) + C', _exp1, ('A', 'k', 'C')),
@@ -48,6 +55,8 @@ MODELS = {
     'second': ('Second order', 'y = A / (1 + k·x) + C', _second, ('A', 'k', 'C')),
     'linear': ('Linear (zero order)', 'y = a + b·x', _linear, ('a', 'b')),
     'pka': ('Titration (pKa)', 'y = low + (high − low) / (1 + 10^(n·(pKa − x)))', _pka, ('low', 'high', 'pKa', 'n')),
+    'pka2': ('Titration, two pKa', 'y = (low + mid·10^(x−pKa₁) + high·10^(2x−pKa₁−pKa₂)) / (1 + 10^(x−pKa₁) + '
+             '10^(2x−pKa₁−pKa₂))', _pka2, ('low', 'mid', 'high', 'pKa1', 'pKa2')),
 }
 
 
@@ -60,6 +69,7 @@ class FitResult:
     n: int = 0
     error: str = ''                                         # why there is no fit ('' when there is one)
     x_unit: str = 'min'
+    shared: tuple = ()                                      # parameters fitted in common with other series (global fit)
 
     @property
     def ok(self):
@@ -109,7 +119,7 @@ class FitResult:
 
 
 def _label(name):
-    return {'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂'}.get(name, name)
+    return {'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂'}.get(name, name)
 
 
 def _num(v, e):
@@ -171,6 +181,24 @@ def _fit(model, f, x, y):
         mid = (lo + hi) / 2
         i = int(np.argmin(np.abs(y - mid)))
         return curve_fit(f, x, y, p0=[lo, hi, float(x[i]), 1.0], **kw)
+    if model == 'pka2':                                     # the two steepest steps, tried in a few spreads
+        best = None
+        for a, b in ((1 / 3, 2 / 3), (1 / 4, 3 / 4), (1 / 5, 1 / 2), (1 / 2, 4 / 5)):
+            p1, p2 = x[0] + a * span, x[0] + b * span
+            mid = float(np.interp((p1 + p2) / 2, x, y))
+            try:
+                p, cov = curve_fit(f, x, y, p0=[y0, mid, y1, p1, p2], **kw)
+            except (RuntimeError, ValueError, FloatingPointError):
+                continue
+            sse = float(np.sum((y - f(x, *p)) ** 2))
+            if best is None or sse < best[0]:
+                best = (sse, p, cov)
+        if best is None:
+            raise RuntimeError('no start converged')
+        p, cov = best[1], best[2]
+        if p[3] > p[4]:                                     # pKa1 the lower one
+            p = p[[2, 1, 0, 4, 3]]; cov = cov[np.ix_([2, 1, 0, 4, 3], [2, 1, 0, 4, 3])]
+        return p, cov
     rates = np.geomspace(0.1, 30, 12) / span                # rates whose 1/k spans the data range
     best = None
     for k in rates:
@@ -196,3 +224,109 @@ def _fit(model, f, x, y):
         p = p[[2, 3, 0, 1, 4]]
         cov = cov[np.ix_([2, 3, 0, 1, 4], [2, 3, 0, 1, 4])]
     return p, cov
+
+
+# ------------------------------------------------------------------------------------------------ global fits
+def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
+    """Fit several series at once with the parameters named in `shared` common to all of them (e.g. one rate k for
+    every cell, or one pKa for every wavelength) and the others their own. datasets: [(x, y)]. Returns a FitResult per
+    series; shared parameters carry the same value and error in each, and R² is each series' own.
+    Starting values: each series fitted alone, the shared ones their median."""
+    shared = tuple(p for p in shared if p in MODELS[model][3])
+    if not shared or len(datasets) < 2:
+        return [fit(model, x, y, x_lo, x_hi, x_unit) for x, y in datasets]
+    names = MODELS[model][3]
+    f = MODELS[model][2]
+    alone = [fit(model, x, y, x_lo, x_hi, x_unit) for x, y in datasets]
+    if not all(r.ok for r in alone):
+        bad = [i + 1 for i, r in enumerate(alone) if not r.ok]
+        out = []
+        for r in alone:
+            r2 = FitResult(model, x_unit=x_unit, n=r.n)
+            r2.error = f'global fit needs every series to fit alone first (series {bad} did not)'
+            out.append(r2)
+        return out
+    own = [p for p in names if p not in shared]
+    data = []
+    for x, y in datasets:
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        m = np.isfinite(x) & np.isfinite(y)
+        if x_lo is not None:
+            m &= x >= x_lo
+        if x_hi is not None:
+            m &= x <= x_hi
+        data.append((x[m], y[m]))
+    p0 = [float(np.median([r.params[p][0] for r in alone])) for p in shared]
+    for r in alone:
+        p0 += [r.params[p][0] for p in own]
+
+    def unpack(v):
+        common = dict(zip(shared, v[:len(shared)]))
+        out, k = [], len(shared)
+        for _ in data:
+            d = dict(common); d.update(zip(own, v[k:k + len(own)])); k += len(own)
+            out.append([d[p] for p in names])
+        return out
+
+    def resid(v):
+        return np.concatenate([y - f(x, *ps) for (x, y), ps in zip(data, unpack(v))])
+
+    from scipy.optimize import least_squares
+    with np.errstate(over='ignore', invalid='ignore'):
+        sol = least_squares(resid, np.array(p0, float), x_scale='jac', max_nfev=20000)
+    J = sol.jac
+    dof = max(len(sol.fun) - len(sol.x), 1)
+    s2 = float(np.sum(sol.fun ** 2)) / dof
+    try:
+        cov = np.linalg.inv(J.T @ J) * s2
+        err = np.sqrt(np.clip(np.diag(cov), 0, None))
+    except np.linalg.LinAlgError:
+        err = np.full(len(sol.x), np.nan)
+    errs = unpack(err)
+    results = []
+    for (x, y), ps, es in zip(data, unpack(sol.x), errs):
+        r = FitResult(model, n=len(x), x_unit=x_unit, shared=shared)
+        r.params = {p: (float(v), float(e)) for p, v, e in zip(names, ps, es)}
+        resid_i = y - f(x, *ps)
+        ss = float(np.sum((y - y.mean()) ** 2))
+        r.r2 = 1 - float(np.sum(resid_i ** 2)) / ss if ss > 0 else math.nan
+        r.rmse = float(np.sqrt(np.mean(resid_i ** 2)))
+        results.append(r)
+    return results
+
+
+# ------------------------------------------------------------------------------------------------ rate against temperature
+R_GAS = 8.314462618                                         # J mol-1 K-1
+KB_H = 1.380649e-23 / 6.62607015e-34                        # Boltzmann / Planck, s-1 K-1
+
+
+def arrhenius(T_K, k):
+    """ln k = ln A - Ea / (R T): Ea (kJ/mol) and ln A with their standard errors, from rates k (any unit) at T (K)."""
+    from scipy.stats import linregress
+    T_K, k = np.asarray(T_K, float), np.asarray(k, float)
+    m = np.isfinite(T_K) & np.isfinite(k) & (k > 0) & (T_K > 0)
+    if m.sum() < 2:
+        raise ValueError('needs rates at two temperatures or more')
+    r = linregress(1 / T_K[m], np.log(k[m]))
+    se = r.stderr if m.sum() > 2 else math.nan
+    ie = r.intercept_stderr if m.sum() > 2 else math.nan
+    return {'Ea (kJ/mol)': (-r.slope * R_GAS / 1000, se * R_GAS / 1000), 'ln A': (r.intercept, ie),
+            'R²': (r.rvalue ** 2, math.nan), 'slope': r.slope, 'intercept': r.intercept}
+
+
+def eyring(T_K, k_per_s):
+    """ln(k/T) = ln(kB/h) + ΔS‡/R - ΔH‡/(R T): ΔH‡ (kJ/mol), ΔS‡ (J/mol/K) and ΔG‡ at 298.15 K, from rates in s-1."""
+    from scipy.stats import linregress
+    T_K, k = np.asarray(T_K, float), np.asarray(k_per_s, float)
+    m = np.isfinite(T_K) & np.isfinite(k) & (k > 0) & (T_K > 0)
+    if m.sum() < 2:
+        raise ValueError('needs rates at two temperatures or more')
+    r = linregress(1 / T_K[m], np.log(k[m] / T_K[m]))
+    se = r.stderr if m.sum() > 2 else math.nan
+    ie = r.intercept_stderr if m.sum() > 2 else math.nan
+    dH = -r.slope * R_GAS
+    dS = (r.intercept - math.log(KB_H)) * R_GAS
+    dG = dH - 298.15 * dS
+    return {'ΔH‡ (kJ/mol)': (dH / 1000, se * R_GAS / 1000), 'ΔS‡ (J/mol/K)': (dS, ie * R_GAS),
+            'ΔG‡ 298 K (kJ/mol)': (dG / 1000, math.nan), 'R²': (r.rvalue ** 2, math.nan),
+            'slope': r.slope, 'intercept': r.intercept}

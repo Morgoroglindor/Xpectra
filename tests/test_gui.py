@@ -1,4 +1,5 @@
 import numpy as np
+import fitting
 import pytest
 
 from conftest import spectrum
@@ -191,3 +192,26 @@ def test_kinetics_run_separated_by_cell(app, tmp_path, monkeypatch):
     w.export_series()
     assert (tmp_path / 'run_Sample1.csv').exists() and (tmp_path / 'run_Sample2.csv').exists()
     w.close()
+
+
+def test_kinetics_concentration_fit_table_and_arrhenius(app, dsw_file):
+    import spectra_viewer
+    from arrhenius_dialog import ArrheniusDialog, temperature_in
+    paths = [dsw_file(f'run_t{m}min.DSW', [('s', *spectrum(height=0.9 * np.exp(-0.01 * m) + 0.05), '9/21/2026 10:00:00 AM')])
+             for m in range(0, 200, 20)]
+    w = spectra_viewer.MainWindow(paths)
+    w.tabs.setCurrentIndex(1); w.k_wls.setText('450')
+    w.k_conc.setChecked(True); w.k_eps.setValue(50000); w.k_path.setValue(1.0)
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit); w.redraw_now()
+    assert len(w.kin_plot.panels) == 2                                       # the fit and its residuals
+    (label, r), = w._kin_fits
+    assert r.params['A'][0] == pytest.approx(0.9 / 50000 * 1e6, rel=0.02)    # µM: A / (ε l)
+    assert w.kin_plot.ax.get_ylabel() == 'Concentration (µM)'
+    assert w.k_fit_table.rowCount() == 1 and w.k_fit_table.horizontalHeaderItem(3).text() == 'A'
+    assert temperature_in('cell 40C') == 40 and temperature_in('T_313K') == pytest.approx(39.85)
+    T = np.array([15, 25, 35, 45.0])
+    fits = [(f'{t:g} °C', fitting.FitResult('exp1', params={'A': (1, 0), 'k': (1e11 * np.exp(-75e3 / (8.314462618 * (t + 273.15))), 0),
+                                                              'C': (0, 0)})) for t in T]
+    d = ArrheniusDialog(fits, 'min')
+    assert 'Ea (kJ/mol) = 75' in d.results.text()
+    d.close(); w.close()

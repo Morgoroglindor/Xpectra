@@ -161,13 +161,15 @@ class Column:
     count: int = 1
     time_header: str = ''                                   # the time column's header: 'tempo_min'
     lines: list = field(default_factory=list)               # text stored with it (a .BSK time trace)
+    absorbance: bool = False                                # values are absorbances (a .BSK time trace)
 
     is_blank = False
 
     @property
     def is_wavelength(self):
-        """A wavelength column (lambda_maximo_nm): drawn on its own nm axis."""
-        return bool(_WL_HEAD.search(self.name))
+        """A wavelength column (lambda_maximo_nm): drawn on its own nm axis. A .BSK time trace ('... at 547.76 nm')
+        holds absorbances, whatever its name says."""
+        return not self.absorbance and bool(_WL_HEAD.search(self.name))
 
     @property
     def file_name(self):
@@ -222,7 +224,7 @@ def read(path):
             m = _TIME_TRACE.search(t.name)
             if m and len(t.x) > 1 and t.x[0] < t.x[-1] and abs(t.x[0]) < 1e-6 + float(np.median(np.diff(t.x))) * 50:
                 columns.append(Column(f'{t.name[:m.start()]} at {float(m.group(1)):g} nm', t.x.copy(), t.y.copy(),
-                                      path, len(columns), 0, 'Time (min)', t.lines))
+                                      path, len(columns), 0, 'Time (min)', t.lines, absorbance=True))
             else:
                 t.baseline = True                           # a spectrum without a run time: the run's baseline
                 spectra_.append(t)
@@ -388,7 +390,8 @@ def read_csv(path):
             except (IndexError, ValueError):
                 pass                                        # a shorter trace has ended
         r += 1
-    text = [(row[0] if row else '').rstrip() for row in rows[r:]]
+    # the text rows whole: '[Time] , 3.000' and the method log's 'Old:0, New:1' have commas of their own
+    text = [','.join(row).rstrip(', ').rstrip() for row in rows[r:]]
     blocks, cur = {}, None                                  # each trace's text starts with a line holding its name
     for line in text:
         if line in names and line not in blocks:

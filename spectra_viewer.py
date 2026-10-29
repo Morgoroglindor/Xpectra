@@ -301,8 +301,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.deriv_method.addItem(t, k)
         self.deriv_method.setToolTip('Savitzky-Golay: the derivative of the window polynomial (smooths as it goes).\n'
                                      'Finite differences: point to point (noisy: smooth first).')
-        self.zero_on = QtWidgets.QCheckBox('Zero at'); self.zero_wl = spin(100, 3300, 800, 1, 1, ' nm', 92)
-        self.zero_on.setToolTip('Subtract each spectrum\'s value at this wavelength (removes a flat offset)')
+        self.base_mode = QtWidgets.QComboBox()
+        for k_, t_ in spectra.BASELINES:
+            self.base_mode.addItem(t_, k_)
+        self.base_mode.setToolTip('Baseline / drift correction of every spectrum:\n'
+                                  'At λ: subtract the value at λ₁ (a flat offset).\n'
+                                  'Mean over λ₁–λ₂: subtract the mean of a flat region (e.g. 700–800 nm): less noisy.\n'
+                                  'Line λ₁ → λ₂: subtract the straight line between the two (a sloping offset from\n'
+                                  'scattering or lamp drift), e.g. 350 → 650 nm under a band.')
+        self.zero_wl = spin(100, 3300, 800, 1, 1, ' nm', 92); self.zero_wl.setToolTip('λ₁')
+        self.zero_wl2 = spin(100, 3300, 700, 1, 1, ' nm', 92); self.zero_wl2.setToolTip('λ₂ (mean over / line)')
         self.norm_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.norm_hi = spin(100, 3300, 900, 5, 0, ' nm', 88)
         self.norm_lo.setToolTip('Normalize mode: each spectrum is divided by its maximum inside this range')
         self.peaks_on = QtWidgets.QCheckBox('Peaks'); self.peaks_on.setChecked(True)
@@ -319,7 +327,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                   'fluorescence: scattered excitation light at Ex and 2 × Ex (± both slits),\n'
                                   'and readings at the detector ceiling (1000 a.u.).')
         widgets = [[QtWidgets.QLabel('Display'), self.mode, QtWidgets.QLabel('spacing'), self.offset,
-                    QtWidgets.QLabel('Layout'), self.layout_mode, self.zero_on, self.zero_wl, self.legend_on,
+                    QtWidgets.QLabel('Layout'), self.layout_mode, QtWidgets.QLabel('Baseline'), self.base_mode,
+                    self.zero_wl, self.zero_wl2, self.legend_on,
                     self.mask_over],
                    [self.peaks_on, QtWidgets.QLabel('prominence'), self.prom_pct, QtWidgets.QLabel('in'), self.peak_lo,
                     QtWidgets.QLabel('–'), self.peak_hi, QtWidgets.QLabel('Normalise in'), self.norm_lo,
@@ -336,9 +345,11 @@ class MainWindow(QtWidgets.QMainWindow):
         for wdg in (self.sm_window, self.sm_poly, self.sm_sigma):
             wdg.valueChanged.connect(lambda *_: self.redraw())
         self._processing_fields()
-        for wdg in (self.offset, self.zero_wl, self.norm_lo, self.norm_hi, self.prom_pct, self.peak_lo, self.peak_hi):
+        self.base_mode.currentIndexChanged.connect(lambda *_: (self._base_fields(), self.redraw()))
+        self._base_fields()
+        for wdg in (self.offset, self.zero_wl, self.zero_wl2, self.norm_lo, self.norm_hi, self.prom_pct, self.peak_lo, self.peak_hi):
             wdg.valueChanged.connect(lambda *_: self.redraw())
-        for wdg in (self.zero_on, self.peaks_on, self.legend_on, self.mask_over):
+        for wdg in (self.peaks_on, self.legend_on, self.mask_over):
             wdg.toggled.connect(lambda *_: self.redraw())
         v.addWidget(bar)
 
@@ -448,7 +459,24 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(bar)
         frow = QtWidgets.QHBoxLayout()
         self.k_fit = FitControls()
-        frow.addWidget(self.k_fit); frow.addStretch(1)
+        frow.addWidget(self.k_fit); frow.addSpacing(12)
+        self.k_conc = QtWidgets.QCheckBox('As concentration')
+        self.k_conc.setToolTip('Plot (and fit) c = A / (ε·l) in µM instead of the absorbance (Beer-Lambert)')
+        self.k_eps = spin(1, 2e6, 10000, 1000, 0, ' M⁻¹cm⁻¹', 140)
+        self.k_eps.setToolTip('Molar absorption coefficient ε at the chosen wavelength')
+        self.k_path = spin(0.01, 10, 1.0, 0.1, 2, ' cm', 80); self.k_path.setToolTip('Path length l')
+        for w in (self.k_conc,):
+            w.toggled.connect(lambda *_: self.redraw())
+        for w in (self.k_eps, self.k_path):
+            w.valueChanged.connect(lambda *_: self.redraw())
+        frow.addWidget(self.k_conc); frow.addWidget(QtWidgets.QLabel('ε')); frow.addWidget(self.k_eps)
+        frow.addWidget(QtWidgets.QLabel('l')); frow.addWidget(self.k_path)
+        frow.addSpacing(12)
+        b = QtWidgets.QPushButton('Arrhenius / Eyring…')
+        b.setToolTip('The fitted rate of each series against the temperature you type: Ea, A, ΔH‡, ΔS‡, ΔG‡')
+        b.clicked.connect(self.open_arrhenius)
+        frow.addWidget(b)
+        frow.addStretch(1)
         v.addLayout(frow)
         v.addWidget(note)
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
@@ -462,13 +490,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.k_results.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         kl.addWidget(self.k_results)
         vs.addWidget(kw)
+        self.k_tabs = QtWidgets.QTabWidget()
         self.kin_table = QtWidgets.QTableWidget(0, 3)
-        self.kin_table.verticalHeader().setVisible(False)
-        self.kin_table.setAlternatingRowColors(True)
-        self.kin_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.kin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
-        self.kin_table.horizontalHeader().setStretchLastSection(True)
-        vs.addWidget(self.kin_table)
+        self.k_fit_table = QtWidgets.QTableWidget(0, 3)
+        for tb in (self.kin_table, self.k_fit_table):
+            tb.verticalHeader().setVisible(False)
+            tb.setAlternatingRowColors(True)
+            tb.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+            tb.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
+            tb.horizontalHeader().setStretchLastSection(True)
+        self.k_tabs.addTab(self.kin_table, 'Data')
+        self.k_tabs.addTab(self.k_fit_table, 'Fit results')
+        vs.addWidget(self.k_tabs)
         vs.setSizes([520, 260])
         v.addWidget(vs, 1)
         return page
@@ -553,7 +586,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     child = QtWidgets.QTreeWidgetItem([self._trace_text(t)])
                     child.setData(0, ROLE_TRACE, t)
                     child.setFlags(child.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-                    child.setCheckState(0, QtCore.Qt.CheckState.Checked)
+                    derived = isinstance(t, cary_reader.Column) and t.absorbance   # the run's own time traces: off
+                    child.setCheckState(0, QtCore.Qt.CheckState.Unchecked if derived else QtCore.Qt.CheckState.Checked)
                     child.setIcon(0, swatch(self.colors[id(t)]))
                     child.setToolTip(0, 'Double-click the colour to change it')
                     parent.addChild(child)
@@ -585,7 +619,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return [(None, list(f.entries))]
         out = []
         for k in keys:
-            members = [t for t in scans if k is None or spectra.series_key(t.name) == k]
+            members = [t for t in scans if k is None or spectra.trace_key(t) == k]
             times = [t.elapsed for t in members if t.elapsed is not None]
             span = f', {min(times):.0f}–{max(times):.0f} min' if times else ''
             out.append((f'{k or "Spectra"}   ({len(members)} scan{"s" * (len(members) != 1)}{span})', members))
@@ -795,9 +829,15 @@ class MainWindow(QtWidgets.QMainWindow):
         return spectra.Options(smooth_method=self.sm_method.currentData(), window=self.sm_window.value(),
                                poly=self.sm_poly.value(), sigma=self.sm_sigma.value(), deriv=self.deriv.currentIndex(),
                                deriv_method=self.deriv_method.currentData(),
-                               zero_on=self.zero_on.isChecked(), zero_wl=self.zero_wl.value(),
+                               baseline=self.base_mode.currentData(), zero_wl=self.zero_wl.value(),
+                               zero_wl2=self.zero_wl2.value(),
                                normalize=self.mode.currentIndex() == 1, norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
                                mask_over=self.mask_over.isChecked())
+
+    def _base_fields(self):
+        mode = self.base_mode.currentData()
+        self.zero_wl.setEnabled(mode != 'none')
+        self.zero_wl2.setEnabled(mode in ('range', 'line'))
 
     def _processing_fields(self):
         """Only the processing fields that matter for the chosen methods are enabled."""
@@ -940,7 +980,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.statusBar().showMessage(f'{len(keys)} series: the first {MAX_PANELS} are shown (untick the others)',
                                              6000)
                 keys = keys[:MAX_PANELS]
-            groups = [(None, k, [t for t in traces if spectra.series_key(t.name) == k]) for k in keys]
+            groups = [(None, k, [t for t in traces if spectra.trace_key(t) == k]) for k in keys]
             axes = c.layout(len(groups))
             where = list(zip(axes, groups))
         elif len(groups) > 1 and self.layout_mode.currentIndex() == 0:
@@ -1118,13 +1158,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def draw_kinetics(self, traces, canvas=None):
         c = canvas or self.kin_plot
-        ax = c.layout(1)[0]
+        fitting_on = self.k_fit.settings()[0]
+        ax, ax_res = (c.layout(2, heights=[3, 1]) if fitting_on else (c.layout(1)[0], None))
         cols = self.table_columns()
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(traces) if wls else []
         timed = [r for r in rows if r[1] is not None]
         units = list(dict.fromkeys(spectra.y_label(t, self.options()) for t in traces)) or ['Abs']
         ylab = ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
+        if self.k_conc.isChecked() and not self.k_norm.isChecked():
+            ylab = 'Concentration (µM)'
         xlab = self.k_var.label(traces) if traces or not cols else 'Time (min)'
         groups = list(dict.fromkeys(r[3] for r in timed))
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
@@ -1135,6 +1178,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 a = np.array([r[2][j] for r in sel], float)
                 if self.k_norm.isChecked() and len(a) and a[0] != 0 and a[0] == a[0]:
                     a = a / a[0]
+                elif self.k_conc.isChecked():               # Beer-Lambert: µM
+                    a = a / (self.k_eps.value() * self.k_path.value()) * 1e6
                 series.append((f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm', COLORS[k % len(COLORS)], t, a))
                 k += 1
         lo_i, hi_i = self.k_interval()
@@ -1156,13 +1201,19 @@ class MainWindow(QtWidgets.QMainWindow):
                 series.append((self.column_name(col, cols), self.colors.get(id(col), COLORS[0]), col.x, y))
             k += 1
         unit = xlab[xlab.find('(') + 1:xlab.find(')')] if '(' in xlab else ''
-        self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked())
+        self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked(),
+                                                    ax_res=ax_res if series else None)
+        self._kin_unit = unit
         if canvas is None:
             self.k_results.setText(f"<span style='color:{theme.T['text']}'>"
                                    f"{series_widgets.fit_text(self._kin_fits, unit)}</span>")
+            self._fill_fit_table(self._kin_fits, unit)
+        if ax_res is not None and (timed or cols):
+            ax_res.set_xlabel(xlab)
         nm_cols = [col for col in cols if col.is_wavelength]
         if timed or cols:
-            ax.set_xlabel(xlab)
+            if ax_res is None:                              # with residuals the label goes under them
+                ax.set_xlabel(xlab)
             plain = [col for col in cols if not col.is_wavelength]
             if timed:
                 ax.set_ylabel(ylab)
@@ -1203,6 +1254,55 @@ class MainWindow(QtWidgets.QMainWindow):
                                                'wavelength columns on the right-hand nm axis.')
         self.k_note.setText(note + (f'   {missing} spectra have no value for x and are left out of the plot.'
                                     if missing else ''))
+
+    def fit_table(self, fits, unit):
+        """(header, rows) of the fit results: one row per series, each parameter with its error, the derived values
+        (t½, ...), R², the points; a global fit says which parameters were shared."""
+        ok = [(lab, r) for lab, r in fits if r.ok]
+        if not fits:
+            return [], []
+        names = list(fitting.MODELS[fits[0][1].model][3])
+        derived = list(dict.fromkeys(d for _l, r in ok for d in r.derived()))
+        header = ['Series', 'Model', 'Shared'] + sum(([n, f'± {n}'] for n in names + derived), []) + ['R²', 'Points']
+        rows = []
+        for lab, r in fits:
+            row = [lab, fitting.MODELS[r.model][0], ', '.join(r.shared)]
+            if not r.ok:
+                rows.append(row + [r.error]); continue
+            d = r.derived()
+            for n in names:
+                row += list(r.params.get(n, (None, None)))
+            for n in derived:
+                row += list(d.get(n, (None, None)))
+            rows.append(row + [r.r2, r.n])
+        return header, rows
+
+    def _fill_fit_table(self, fits, unit):
+        header, rows = self.fit_table(fits, unit)
+        tb = self.k_fit_table
+        with _filling(tb):
+            tb.setColumnCount(max(len(header), 1)); tb.setHorizontalHeaderLabels(header or ['(tick Fit above)'])
+            tb.setRowCount(len(rows))
+            for r, cells in enumerate(rows):
+                for col, v in enumerate(cells):
+                    if isinstance(v, float):
+                        v = '' if v != v else f'{v:.6g}'
+                    item = QtWidgets.QTableWidgetItem('' if v is None else str(v))
+                    if col >= 3:
+                        item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                    tb.setItem(r, col, item)
+        self.k_tabs.setTabText(1, f'Fit results ({len(rows)})' if rows else 'Fit results')
+
+    def open_arrhenius(self):
+        fits = [f for f in getattr(self, '_kin_fits', []) if f[1].ok]
+        if not any(r.params.get('k') or r.params.get('k1') for _l, r in fits):
+            QtWidgets.QMessageBox.information(self, APP_NAME, 'Fit the series first (Fit, with a first-order, second-order or '
+                                              'two-exponential model): the dialog uses their rate constants.')
+            return
+        from arrhenius_dialog import ArrheniusDialog
+        dlg = ArrheniusDialog(fits, getattr(self, '_kin_unit', 'min') or 'min', self)
+        theme.register_window(dlg)
+        dlg.exec()
 
     def kinetics_table(self, rows, wls, cols):
         """(header, rows) of the kinetics table: the series from spectra, then the ticked columns of kinetics tables,
@@ -1271,7 +1371,7 @@ class MainWindow(QtWidgets.QMainWindow):
         theme.settings().setValue('export_dir', folder)
         base = self._default_name('').rstrip('_')
         for k in keys:
-            members = [t for t in tr if spectra.series_key(t.name) == k]
+            members = [t for t in tr if spectra.trace_key(t) == k]
             spectra.write_spectra_csv(os.path.join(folder, f'{base}_{_safe(k)}.csv'), members, self.options())
         self.statusBar().showMessage(f'Saved {len(keys)} series ({", ".join(keys)}) to {folder}', 8000)
 
@@ -1397,8 +1497,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.recent_menu.addAction('Clear the list').triggered.connect(lambda: theme.settings().remove('recent'))
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
-                'zero_on', 'zero_wl', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over')
+                'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
+                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over')
 
     def _load_settings(self):
         s = theme.settings()

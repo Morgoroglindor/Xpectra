@@ -90,3 +90,40 @@ def test_fit_pka_and_guard_rails():
     r = fitting.fit('exp1', np.arange(0, 280, 10.0), np.exp(-0.01 * np.arange(0, 280, 10.0)), x_lo=50)
     assert r.n == 23                                                 # the x range limits the points
     assert r.derived()['t½'][0] == pytest.approx(np.log(2) / 0.01, rel=1e-3)
+
+
+def test_baseline_modes():
+    x = np.linspace(300, 800, 501)
+    band = np.exp(-((x - 500) / 30) ** 2)
+    t = cary_reader.Trace('t', x, band + 0.1 + 0.0004 * (x - 300), info={})        # band on a sloping offset
+    o = lambda **k: spectra.Options(mask_over=False, **k)
+    _x, y = spectra.processed(t, o(baseline='line', zero_wl=350, zero_wl2=750))
+    assert np.max(np.abs(y - band)[(x < 420) | (x > 580)]) < 0.003                  # the slope is gone
+    _x, y = spectra.processed(t, o(baseline='range', zero_wl=700, zero_wl2=800))
+    assert np.mean(y[(x >= 700) & (x <= 800)]) == pytest.approx(0, abs=1e-9)
+    _x, y = spectra.processed(t, o(baseline='point', zero_wl=800))
+    assert spectra.abs_at(x, y, 800) == pytest.approx(0, abs=1e-9)
+    _x, y = spectra.processed(t, o(zero_on=True, zero_wl=800))                        # the old switch still works
+    assert spectra.abs_at(x, y, 800) == pytest.approx(0, abs=1e-9)
+
+
+def test_global_fit_and_two_pka():
+    rng = np.random.default_rng(3)
+    t = np.arange(0, 300, 10.0)
+    ds = [(t, a * np.exp(-0.012 * t) + c + rng.normal(0, 0.004, len(t))) for a, c in ((0.9, 0.05), (0.5, 0.1), (0.3, 0.02))]
+    rs = fitting.fit_global('exp1', ds, ['k'])
+    assert {round(r.params['k'][0], 6) for r in rs} == {round(rs[0].params['k'][0], 6)}   # one k for all
+    assert rs[0].params['k'][0] == pytest.approx(0.012, rel=0.03) and rs[0].shared == ('k',)
+    assert rs[0].params['k'][1] < fitting.fit('exp1', *ds[2]).params['k'][1]               # tighter than one alone
+    pH = np.arange(1, 12, 0.5)
+    r = fitting.fit('pka2', pH, fitting._pka2(pH, 0.2, 0.9, 0.4, 3.1, 8.2))
+    assert r.params['pKa1'][0] == pytest.approx(3.1, abs=0.02) and r.params['pKa2'][0] == pytest.approx(8.2, abs=0.02)
+
+
+def test_arrhenius_and_eyring_recover_their_parameters():
+    T = np.array([288.15, 298.15, 308.15, 318.15])
+    k = 1e11 * np.exp(-75e3 / (fitting.R_GAS * T))
+    assert fitting.arrhenius(T, k)['Ea (kJ/mol)'][0] == pytest.approx(75, rel=1e-9)
+    ks = fitting.KB_H * T * np.exp(-50 / fitting.R_GAS) * np.exp(-60e3 / (fitting.R_GAS * T))
+    e = fitting.eyring(T, ks)
+    assert e['ΔH‡ (kJ/mol)'][0] == pytest.approx(60, rel=1e-9) and e['ΔS‡ (J/mol/K)'][0] == pytest.approx(-50, rel=1e-6)

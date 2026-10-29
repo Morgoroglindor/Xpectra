@@ -117,14 +117,39 @@ class FitControls(QtWidgets.QWidget):
         for w, tip in ((self.lo, 'Fit from this x (empty: from the first point)'),
                        (self.hi, 'Fit up to this x (empty: to the last point)')):
             w.setPlaceholderText('all'); w.setFixedWidth(56); w.setToolTip(tip)
+        self.share = QtWidgets.QComboBox()
+        self.share.setToolTip('Global fit: fit all the series at once with this parameter common to them - one rate for\n'
+                              'every cell, one pKa for every wavelength. "each its own" fits every series alone.')
         h.addWidget(self.on); h.addWidget(self.model)
         h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
+        h.addWidget(QtWidgets.QLabel('shared')); h.addWidget(self.share)
         self.group = groups()[1]
         self.group.add(self)
+        self._fill_share()
         self.on.toggled.connect(self._changed)
-        self.model.currentIndexChanged.connect(self._changed)
+        self.model.currentIndexChanged.connect(self._model_changed)
+        self.share.currentIndexChanged.connect(self._changed)
         self.lo.editingFinished.connect(self._changed); self.hi.editingFinished.connect(self._changed)
         self._formula()
+
+    def _fill_share(self, keep=''):
+        """'each its own', the model's parameters one by one, and the usual pairs (pKa and n; k and C)."""
+        names = fitting.MODELS[self.model.currentData()][3]
+        opts = [('', 'each its own')] + [(p, p) for p in names]
+        for pair in (('pKa', 'n'), ('k', 'C'), ('pKa1', 'pKa2')):
+            if all(p in names for p in pair):
+                opts.append((','.join(pair), ' and '.join(pair)))
+        self.share.blockSignals(True)
+        self.share.clear()
+        for key, text in opts:
+            self.share.addItem(text, key)
+        i = self.share.findData(keep)
+        self.share.setCurrentIndex(i if i >= 0 else 0)
+        self.share.blockSignals(False)
+
+    def _model_changed(self, *_):
+        self._fill_share()
+        self._changed()
 
     def _formula(self):
         self.model.setToolTip(fitting.MODELS[self.model.currentData()][1])
@@ -134,10 +159,12 @@ class FitControls(QtWidgets.QWidget):
         self.group.push(self)
 
     def state(self):
-        return self.on.isChecked(), self.model.currentData(), self.lo.text(), self.hi.text()
+        return (self.on.isChecked(), self.model.currentData(), self.lo.text(), self.hi.text(),
+                self.share.currentData() or '')
 
     def set_state(self, state):
-        on, model, lo, hi = state
+        on, model, lo, hi = state[:4]
+        share = state[4] if len(state) > 4 else ''
         for w in (self.on, self.model, self.lo, self.hi):
             w.blockSignals(True)
         self.on.setChecked(bool(on))
@@ -146,36 +173,51 @@ class FitControls(QtWidgets.QWidget):
         self.lo.setText(lo); self.hi.setText(hi)
         for w in (self.on, self.model, self.lo, self.hi):
             w.blockSignals(False)
+        self._fill_share(share)
         self._formula()
 
     def settings(self):
-        """(on, model, x_lo or None, x_hi or None)."""
+        """(on, model, x_lo or None, x_hi or None, shared parameter names)."""
         def num(t):
             try:
                 return float(t.replace(',', '.'))
             except ValueError:
                 return None
-        on, model, lo, hi = self.state()
-        return on, model, num(lo), num(hi)
+        on, model, lo, hi, share = self.state()
+        return on, model, num(lo), num(hi), tuple(p for p in share.split(',') if p)
 
 
-def draw_series(ax, series, fit_settings, x_unit, lines=True):
-    """Plot [(label, colour, x, y), ...] on ax with their fits; returns [(label, FitResult)] (fits only)."""
-    on, model, lo, hi = fit_settings
-    out = []
-    for label, col, x, y in series:
-        x, y = np.asarray(x, float), np.asarray(y, float)
+def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None):
+    """Plot [(label, colour, x, y), ...] on ax with their fits (one at a time, or a global fit sharing parameters);
+    with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only)."""
+    on, model, lo, hi = fit_settings[:4]
+    shared = fit_settings[4] if len(fit_settings) > 4 else ()
+    arrays = [(label, col, np.asarray(x, float), np.asarray(y, float)) for label, col, x, y in series]
+    for label, col, x, y in arrays:
         ax.plot(x, y, 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2, alpha=0.55 if on else 1.0,
                 label=label)
-        if on:
-            r = fitting.fit(model, x, y, lo, hi, x_unit)
-            out.append((label, r))
-            if r.ok:
-                fin = np.isfinite(x)
-                a = lo if lo is not None else float(np.min(x[fin]))
-                b = hi if hi is not None else float(np.max(x[fin]))
-                xs = np.linspace(a, b, 300)
-                ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
+    if not on or not arrays:
+        return []
+    if shared and len(arrays) > 1:
+        fits = fitting.fit_global(model, [(x, y) for _l, _c, x, y in arrays], shared, lo, hi, x_unit)
+    else:
+        fits = [fitting.fit(model, x, y, lo, hi, x_unit) for _l, _c, x, y in arrays]
+    out = []
+    for (label, col, x, y), r in zip(arrays, fits):
+        out.append((label, r))
+        if not r.ok:
+            continue
+        fin = np.isfinite(x)
+        a = lo if lo is not None else float(np.min(x[fin]))
+        b = hi if hi is not None else float(np.max(x[fin]))
+        xs = np.linspace(a, b, 300)
+        ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
+        if ax_res is not None:
+            m = fin & np.isfinite(y) & (x >= a) & (x <= b)
+            ax_res.plot(x[m], y[m] - r.curve(x[m]), 'o', color=col, ms=3.5)
+    if ax_res is not None:
+        ax_res.axhline(0, color=theme.T['fig_fg'], lw=0.8, alpha=0.6)
+        ax_res.set_ylabel('Residual')
     return out
 
 
@@ -184,6 +226,9 @@ def fit_text(results, x_unit):
     if not results:
         return ''
     lines = []
+    shared = next((r.shared for _l, r in results if r.ok and r.shared), ())
+    if shared:
+        lines.append(f"<i>Global fit: {', '.join(shared)} shared by the {len(results)} series</i>")
     for label, r in results:
         head = f'<b>{label}</b>' if label else ''
         lines.append(f'{head}{": " if head else ""}{r.summary(x_unit)}')

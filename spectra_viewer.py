@@ -24,6 +24,7 @@ import spectra
 import theme
 from map_tab import MapTab
 from plotcanvas import PlotCanvas
+from rangeslider import AxisRange
 from series_widgets import FitControls, SeriesPlot, VariablePicker
 from version import __version__
 
@@ -340,7 +341,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spec_plot.on_click = self.set_cursor
         self.spec_plot.on_hover = self._hover
         self.spec_plot.on_reset = self.redraw
-        hs.addWidget(self.spec_plot)
+        self.spec_plot.on_view_changed = self._axes_from_plot
+        pw = QtWidgets.QWidget(); pl = QtWidgets.QVBoxLayout(pw); pl.setContentsMargins(0, 0, 0, 0); pl.setSpacing(3)
+        pl.addWidget(self.spec_plot, 1)
+        # the axes as LC viewer's spectrum has them: a range slider (and typed limits) for x and for y
+        self.ax_x = AxisRange('Wavelength', 1, ' nm')
+        self.ax_x.setToolTip('The wavelength range shown: drag the ends, or the band to move it; or type the limits')
+        self.ax_x.changed.connect(lambda a, b: self.spec_plot.set_limits(x=(a, b)))
+        pl.addWidget(self.ax_x)
+        yrow = QtWidgets.QHBoxLayout(); yrow.setSpacing(6)
+        self.ax_y = AxisRange('Abs', 4)
+        self.ax_y.setToolTip('The absorbance (or intensity) range shown; moving it switches Auto Y off')
+        self.ax_y.changed.connect(self._y_from_slider)
+        yrow.addWidget(self.ax_y, 1)
+        self.ax_panel = QtWidgets.QComboBox(); self.ax_panel.setToolTip('Which panel the Y slider sets')
+        self.ax_panel.currentIndexChanged.connect(lambda *_: self._axes_from_plot())
+        self.ax_panel.setVisible(False)
+        yrow.addWidget(self.ax_panel)
+        self.auto_y = QtWidgets.QCheckBox('Auto Y'); self.auto_y.setChecked(True)
+        self.auto_y.setToolTip('Y follows the spectra shown (switched off by moving the Y slider or zooming y)')
+        self.auto_y.toggled.connect(self._auto_y_toggled)
+        yrow.addWidget(self.auto_y)
+        b = QtWidgets.QPushButton('Reset axes'); b.setToolTip('The whole wavelength range, automatic Y (F)')
+        b.clicked.connect(self.reset_zoom)
+        yrow.addWidget(b)
+        pl.addLayout(yrow)
+        hs.addWidget(pw)
         self.side = SeriesPlot('At the λ cursor')           # the value at the cursor against time, pH, ...
         self.side.plot.on_hover = lambda x, y: self.st_mouse.setText('' if x is None else f'{x:.4g}   {y:.4g}')
         self.side.plot.on_reset = self.redraw
@@ -355,6 +381,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_spin.setToolTip('Click the plot to place it; Ctrl+Left / Ctrl+Right move it by 1 nm; 0 = off')
         self.cursor_spin.valueChanged.connect(lambda v: self.set_cursor(v or None, from_spin=True))
         crow.addWidget(self.cursor_spin)
+        self.cursor_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.cursor_slider.setMinimumWidth(220)
+        self.cursor_slider.setToolTip('Move the λ cursor (0.5 nm steps); the table and the series plot follow')
+        self.cursor_slider.valueChanged.connect(lambda v: self.set_cursor(v / 2))
+        crow.addWidget(self.cursor_slider, 1)
         crow.addWidget(QtWidgets.QLabel('average over'))
         self.cursor_win = spin(0, 50, 0, 1, 1, ' nm', 88)
         self.cursor_win.setToolTip('0 = the value at the cursor (interpolated); otherwise the mean over this width')
@@ -368,7 +399,6 @@ class MainWindow(QtWidgets.QMainWindow):
         b = QtWidgets.QPushButton('Use in kinetics')
         b.setToolTip('Add the cursor wavelength to the kinetics wavelengths')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
-        crow.addStretch(1)
         tl.addLayout(crow)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
         self.peak_table.setHorizontalHeaderLabels(PEAK_HEADER)
@@ -390,8 +420,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         h = QtWidgets.QHBoxLayout(bar); h.setContentsMargins(8, 6, 8, 6)
         h.addWidget(QtWidgets.QLabel('Wavelengths (nm)'))
-        self.k_wls = QtWidgets.QLineEdit('450'); self.k_wls.setFixedWidth(160)
-        self.k_wls.setToolTip('One or more, separated by commas or spaces, e.g. "420, 535"')
+        self.k_wls = QtWidgets.QLineEdit(); self.k_wls.setFixedWidth(160)
+        self.k_wls.setPlaceholderText('choose, e.g. 450, 520')
+        self.k_wls.setToolTip('One or more, separated by commas or spaces, e.g. "420, 535" - or click the spectra and\n'
+                              'press "Use in kinetics" under them')
         self.k_wls.editingFinished.connect(self.redraw)
         h.addWidget(self.k_wls)
         h.addWidget(QtWidgets.QLabel('average over'))
@@ -399,6 +431,13 @@ class MainWindow(QtWidgets.QMainWindow):
         h.addWidget(self.k_win)
         self.k_var = VariablePicker('x')
         h.addWidget(self.k_var)
+        h.addWidget(QtWidgets.QLabel('only from'))
+        self.k_lo = QtWidgets.QLineEdit(); self.k_hi = QtWidgets.QLineEdit()
+        for w, tip in ((self.k_lo, 'Only the spectra whose x (time, pH, ...) is at least this; empty: from the first'),
+                       (self.k_hi, 'Only the spectra whose x is at most this; empty: to the last')):
+            w.setPlaceholderText('all'); w.setFixedWidth(56); w.setToolTip(tip)
+            w.editingFinished.connect(self.redraw)
+        h.addWidget(self.k_lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.k_hi)
         self.k_norm = QtWidgets.QCheckBox('A / A₀'); self.k_norm.setToolTip('Divide by the first point of each series')
         self.k_norm.toggled.connect(lambda *_: self.redraw())
         h.addWidget(self.k_norm)
@@ -724,7 +763,55 @@ class MainWindow(QtWidgets.QMainWindow):
         if not from_spin:
             self.cursor_spin.blockSignals(True); self.cursor_spin.setValue(self.cursor_wl or 0)
             self.cursor_spin.blockSignals(False)
+        if self.cursor_wl is not None:
+            self.cursor_slider.blockSignals(True); self.cursor_slider.setValue(round(self.cursor_wl * 2))
+            self.cursor_slider.blockSignals(False)
         self.redraw()
+
+    # ------------------------------------------------------------------------------------------ axis sliders
+    def _axes_from_plot(self):
+        """The axis sliders show the plot: bounds = the data's extent, values = the limits on show."""
+        c = self.spec_plot
+        has = bool(c.panels and self.all_traces())
+        for w in (self.ax_x, self.ax_y, self.cursor_slider, self.auto_y):   # nothing to show: nothing to slide
+            w.setEnabled(has)
+        if not has:
+            return
+        ax = c.ax
+        xs = [p.dataLim.intervalx for p in c.panels]
+        self.ax_x.show_range((min(a for a, _b in xs), max(b for _a, b in xs)), ax.get_xlim())
+        names = [p.get_ylabel() or f'panel {i + 1}' for i, p in enumerate(c.panels)]
+        if [self.ax_panel.itemText(i) for i in range(self.ax_panel.count())] != names:
+            self.ax_panel.blockSignals(True)
+            cur = min(self.ax_panel.currentIndex(), len(names) - 1)
+            self.ax_panel.clear(); self.ax_panel.addItems(names); self.ax_panel.setCurrentIndex(max(cur, 0))
+            self.ax_panel.blockSignals(False)
+        self.ax_panel.setVisible(len(names) > 1)
+        i = max(self.ax_panel.currentIndex(), 0)
+        p = c.panels[i]
+        lo, hi = p.dataLim.intervaly
+        pad = 0.25 * ((hi - lo) or abs(hi) or 1.0)
+        self.ax_y.label.setText(p.get_ylabel().split(' (')[0][:14] or 'Y')
+        span = abs(hi - lo) or 1.0
+        self.ax_y.set_decimals(max(0, min(8, 3 - int(np.floor(np.log10(span))))))
+        self.ax_y.show_range((lo - pad, hi + pad), p.get_ylim())
+        if c.view and c.view.get('y'):
+            self.auto_y.blockSignals(True); self.auto_y.setChecked(False); self.auto_y.blockSignals(False)
+        lo_x, hi_x = self.ax_x.slider.bounds()              # the λ slider spans the data too
+        self.cursor_slider.blockSignals(True)
+        self.cursor_slider.setRange(round(lo_x * 2), round(hi_x * 2))
+        if self.cursor_wl is not None:
+            self.cursor_slider.setValue(round(self.cursor_wl * 2))
+        self.cursor_slider.blockSignals(False)
+
+    def _y_from_slider(self, lo, hi):
+        self.auto_y.blockSignals(True); self.auto_y.setChecked(False); self.auto_y.blockSignals(False)
+        self.spec_plot.set_limits(y=(lo, hi), panel=max(self.ax_panel.currentIndex(), 0))
+
+    def _auto_y_toggled(self, on):
+        if on:
+            self.spec_plot.auto_y()
+            self.redraw()
 
     def step_cursor(self, d):
         if self.cursor_wl is not None:
@@ -819,6 +906,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if canvas is None:
             self._fill_peak_table(rows)
             self.draw_side(traces)
+            self._axes_from_plot()
         return rows
 
     def draw_side(self, traces):
@@ -933,9 +1021,21 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.setHorizontalHeaderItem(4, QtWidgets.QTableWidgetItem(hdr))
         self._peak_rows = rows
 
+    def k_interval(self):
+        """(from, to) of the Kinetics x interval; None where empty."""
+        def num(w):
+            try:
+                return float(w.text().replace(',', '.'))
+            except ValueError:
+                return None
+        return num(self.k_lo), num(self.k_hi)
+
     def kinetics_rows(self, traces):
+        """The rows of the Kinetics tab: spectra with x inside the interval (without an x: kept, listed last)."""
         source, key = self.k_var.state()
-        return spectra.kinetics(traces, self.kinetics_wavelengths(), self.options(), source, self.k_win.value(), key)
+        rows = spectra.kinetics(traces, self.kinetics_wavelengths(), self.options(), source, self.k_win.value(), key)
+        lo, hi = self.k_interval()
+        return [r for r in rows if r[1] is None or ((lo is None or r[1] >= lo) and (hi is None or r[1] <= hi))]
 
     def draw_kinetics(self, traces, canvas=None):
         c = canvas or self.kin_plot
@@ -958,7 +1058,14 @@ class MainWindow(QtWidgets.QMainWindow):
                     a = a / a[0]
                 series.append((f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm', COLORS[k % len(COLORS)], t, a))
                 k += 1
+        lo_i, hi_i = self.k_interval()
         for col in cols:                                    # columns of kinetics tables (CSV files)
+            keep = np.ones(len(col.x), bool)
+            if lo_i is not None:
+                keep &= col.x >= lo_i
+            if hi_i is not None:
+                keep &= col.x <= hi_i
+            col = cary_reader.Column(col.name, col.x[keep], col.y[keep], col.path, col.index, col.count, col.time_header)
             y = col.y
             if self.k_norm.isChecked() and not col.is_wavelength and len(y) and y[0] and y[0] == y[0]:
                 y = y / y[0]
@@ -997,7 +1104,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if not traces:
                 msg = 'Tick the spectra of a series in the list, or open a kinetics table (CSV: time, values)'
             elif not wls:
-                msg = 'Type one or more wavelengths above'
+                msg = ('Choose a wavelength for the plot: type one or more above (e.g. 450, 520),\n'
+                       'or click the spectra in the Spectra tab and press "Use in kinetics".\n'
+                       'Then, if you like, limit the time / pH / condition range with "only from … to".')
             else:
                 msg = (f'No spectrum has a value for "{xlab}": name the files like …_t30min / …_pH7,\n'
                        'or choose another x above')
@@ -1190,7 +1299,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'zero_on', 'zero_wl', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_wls', 'k_win', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over', 'side_on')
+                'k_win', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over', 'side_on')
 
     def _load_settings(self):
         s = theme.settings()
@@ -1258,6 +1367,10 @@ below, one wavelength axis; x zoom moves both) or One plot (fluorescence on a ri
 normalised). Zero at a wavelength. Mask cutoff / scatter leaves out the UV-vis solvent cutoff (the instrument reads 10
 there, or jumps about) and, in fluorescence, scattered excitation light at Ex and 2 × Ex and readings at the detector
 ceiling.<br><br>
+<b>Sliders</b> (as in LC viewer): under the spectra, a range slider for the wavelengths and one for the absorbance /
+intensity (drag an end, or the band to move it; or type the limits; moving Y switches Auto Y off; Reset axes = F);
+with UV-vis and fluorescence in two panels, choose which panel the Y slider sets. The λ cursor has a slider too, and
+the Map one for the wavelength and one for the moment / pH.<br><br>
 <b>Smoothing and derivatives</b> (third row): Savitzky-Golay (window, polynomial order), moving average (window) or
 Gaussian (σ in nm); 1st or 2nd derivative by Savitzky-Golay (window, order) or finite differences. Each unmasked stretch
 is processed on its own. On a 2nd derivative the bands are minima: those are marked and listed. Everything else - the
@@ -1267,7 +1380,9 @@ number after a text in the names, or the list order, over the ticked spectra; it
 <b>Fit</b> (series plot, Kinetics, Map): first order (A·e^(−kx)+C, decay or rise), first order without offset, two
 exponentials, second order, linear, or a titration curve (pKa). Optional x range. Results: each parameter ± its
 standard error, t½, R²; a ⚠ marks parameters the data do not determine. File &gt; Export the fit results.<br><br>
-<b>Kinetics</b> (Ctrl+K): the value at one or more wavelengths against the series variable over the ticked spectra,
+<b>Kinetics</b> (Ctrl+K): empty until you choose a wavelength (type one or more, or "Use in kinetics" under the
+spectra); "only from … to" keeps the spectra whose time / pH / … lies in that interval. Then the value at those
+wavelengths against the series variable over the ticked spectra,
 and the columns of kinetics tables you open (a CSV whose first column is time: tempo_min, time (h)…; wavelength
 columns such as lambda_maximo_nm go on a right-hand nm axis). When the same spectrum name comes back in every file
 (multi-cell runs: reacao, controle), each name is its own series.<br><br>

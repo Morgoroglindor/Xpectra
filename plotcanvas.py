@@ -35,6 +35,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.on_hover_xy = None                             # on_hover_xy(panel index or None, x, y)
         self.on_key = None                                  # on_key(key name): keys other than F
         self.on_reset = None
+        self.on_view_changed = None                         # after a mouse zoom / pan (the axis sliders follow)
         self._press = None                                  # (button, panel index, x px, y px, xdata, ydata, xlim, ylim)
         self._box = None
         for ev, fn in (('button_press_event', self._down), ('motion_notify_event', self._move),
@@ -121,6 +122,24 @@ class PlotCanvas(FigureCanvasQTAgg):
         if i is not None:
             v['y'][i] = self.panels[i].get_ylim()
         self.view = v
+        if self.on_view_changed:
+            self.on_view_changed()
+
+    def set_limits(self, x=None, y=None, panel=0):
+        """Limits from outside (the axis sliders): x for every panel, y for one; kept like a mouse zoom, drawn at once
+        without redrawing the data."""
+        v = self.view or {'x': None, 'y': {}}
+        if x is not None:
+            self.ax.set_xlim(x); v['x'] = tuple(x)
+        if y is not None and panel < len(self.panels):
+            self.panels[panel].set_ylim(y); v['y'][panel] = tuple(y)
+        self.view = v
+        self.draw_idle()
+
+    def auto_y(self):
+        """Forget the y zoom of every panel (x stays)."""
+        if self.view:
+            self.view['y'] = {}
 
     # -------------------------------------------------------------------------------------------- mouse
     def _in(self, e):

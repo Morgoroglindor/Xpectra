@@ -119,3 +119,34 @@ def test_side_plot_map_and_fits(app, dsw_file, tmp_path, monkeypatch):
     w.export_fits()
     assert 'First order (exponential)' in fits.read_text()
     w.close()
+
+
+def test_sliders_and_empty_kinetics(app, dsw_file):
+    import spectra_viewer
+    paths = [dsw_file(f'run_t{m}min.DSW', [('s', *spectrum(height=0.9 - 0.004 * m), '9/21/2026 10:00:00 AM')])
+             for m in range(0, 100, 20)]
+    w = spectra_viewer.MainWindow(paths)
+    w.redraw_now()
+    ax = w.spec_plot.ax
+    w.ax_x.changed.emit(400.0, 500.0)                                   # the wavelength range slider
+    assert ax.get_xlim() == pytest.approx((400, 500))
+    w.ax_y.slider.setValues(0.0, 0.5, emit=True)                         # the absorbance range slider
+    assert ax.get_ylim() == pytest.approx((0, 0.5)) and not w.auto_y.isChecked()
+    w.redraw_now()                                                       # a redraw keeps both
+    assert w.spec_plot.ax.get_xlim() == pytest.approx((400, 500)) and w.spec_plot.ax.get_ylim() == pytest.approx((0, 0.5))
+    w.auto_y.setChecked(True); w.redraw_now()
+    assert w.spec_plot.ax.get_ylim()[1] == pytest.approx(0.9, abs=0.1)
+    w.cursor_slider.setValue(900); w.redraw_now()                        # the λ slider: 0.5 nm steps
+    assert w.cursor_wl == 450.0 and w.cursor_spin.value() == 450.0
+    w.tabs.setCurrentIndex(1); w.redraw_now()                            # Kinetics: empty until a wavelength is given
+    assert w.k_wls.text() == '' and w.kin_table.rowCount() == 0
+    assert 'Choose a wavelength' in ' '.join(t.get_text() for t in w.kin_plot.ax.texts)
+    w.k_wls.setText('450'); w.redraw_now()
+    assert w.kin_table.rowCount() == 5
+    w.k_lo.setText('20'); w.k_hi.setText('60'); w.redraw_now()          # only x from 20 to 60
+    assert [w.kin_table.item(r, 4).text() for r in range(w.kin_table.rowCount())] == ['20.00', '40.00', '60.00']
+    w.tabs.setCurrentIndex(2); w.redraw_now()
+    m = w.map_tab
+    m.row_slider.setValue(3); assert m.sel_row == 3 and 'Time (min) 60' in m.row_label.text()
+    m.wl_slider.setValue(int(np.argmin(np.abs(m.grid - 500)))); assert m.sel_wl == pytest.approx(500, abs=1)
+    w.close()

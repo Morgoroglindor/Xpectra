@@ -75,6 +75,19 @@ class MapTab(QtWidgets.QWidget):
         split.addWidget(self.side)
         split.setSizes([760, 420])
         v.addWidget(split, 1)
+        srow = QtWidgets.QHBoxLayout()                     # the selection as sliders, too
+        self.wl_label = QtWidgets.QLabel('λ'); self.wl_label.setMinimumWidth(90)
+        self.wl_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.wl_slider.setToolTip('The selected wavelength (Left / Right on the map)')
+        self.row_label = QtWidgets.QLabel(''); self.row_label.setMinimumWidth(120)
+        self.row_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.row_slider.setToolTip('The selected spectrum: the moment, pH, ... of the series (Up / Down on the map)')
+        srow.addWidget(self.wl_label); srow.addWidget(self.wl_slider, 1)
+        srow.addSpacing(16)
+        srow.addWidget(self.row_label); srow.addWidget(self.row_slider, 1)
+        v.addLayout(srow)
+        self.wl_slider.valueChanged.connect(self._wl_slid)
+        self.row_slider.valueChanged.connect(self._row_slid)
         self.info = QtWidgets.QLabel(); self.info.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.info)
         for w in (self.choice, self.cmap, self.scale, self.between):
@@ -125,6 +138,10 @@ class MapTab(QtWidgets.QWidget):
         sel = self._selected(traces)
         self.values, self.grid, self.Z, self.members = self._matrix(sel, opts) if sel else (
             np.array([]), np.array([]), np.zeros((0, 0)), [])
+        for w in (self.wl_slider, self.row_slider):
+            w.setEnabled(len(self.values) > 0)
+        if not len(self.values):
+            self.wl_label.setText('λ'); self.row_label.setText('')
         ax, axs = c.layout(2, heights=[3, 1.4])
         T = theme.T
         source, key = self.picker.state()
@@ -190,6 +207,7 @@ class MapTab(QtWidgets.QWidget):
         self.side.title.setText(f'At {self.grid[j]:.1f} nm')
         self.side.draw([(f'{self.grid[j]:.1f} nm', theme.current_accent, self.values, self.Z[:, j])], vlabel, ylab,
                        marker=self.values[self.sel_row])
+        self._sliders(j, vlabel)
         z = self.Z[self.sel_row, j]
         names = ', '.join(t.label for t in self.members[self.sel_row][:4]) + (' …' if len(self.members[self.sel_row]) > 4 else '')
         avg = f' (mean of {len(self.members[self.sel_row])})' if len(self.members[self.sel_row]) > 1 else ''
@@ -211,6 +229,22 @@ class MapTab(QtWidgets.QWidget):
         if found:
             return found[0][0]
         return float(self.grid[len(self.grid) // 2])
+
+    def _sliders(self, j, vlabel):
+        for sl, n, val in ((self.wl_slider, len(self.grid), j), (self.row_slider, len(self.values), self.sel_row)):
+            sl.blockSignals(True); sl.setRange(0, max(n - 1, 0)); sl.setValue(val); sl.blockSignals(False)
+        self.wl_label.setText(f'λ {self.grid[j]:.1f} nm')
+        self.row_label.setText(f'{vlabel} {self.values[self.sel_row]:g}')
+
+    def _wl_slid(self, i):
+        if len(self.grid):
+            self.sel_wl = float(self.grid[min(i, len(self.grid) - 1)])
+            self.draw_again()
+
+    def _row_slid(self, i):
+        if len(self.values):
+            self.sel_row = min(i, len(self.values) - 1)
+            self.draw_again()
 
     def _norm(self, Z):
         fin = Z[np.isfinite(Z)]

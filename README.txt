@@ -18,7 +18,8 @@ Files
   spectra.py       processing (masking, smoothing, derivatives, zero, normalise), value at a wavelength, peaks, the
                    series variable (time, pH, Ex, ...), series and map matrices, CSV
   plotcanvas.py    matplotlib panels on a shared x axis with the mouse handling (box zoom, wheel, pan, F = reset,
-                   click = lambda cursor)
+                   click = lambda cursor); limits set from outside (the axis sliders) and reported back
+  rangeslider.py   the two-handle range slider and the axis row ([from] [=====] [to]) under the spectra
   theme.py, icons.py, applog.py   look (light / dark), toolbar icons, log file + crash dialog - copied from LC_viewer
   version.py       the version number (About box and installer)
   tools\make_icon.py   draws spectraviewer.ico
@@ -45,6 +46,11 @@ Using it
   Display (as in LC viewer): Overlay; Normalize (each spectrum divided by its maximum in the normalise range); Stack
     (each on its own level above the one before; spacing in heights of the tallest spectrum of its panel - 1.1 = no
     overlap, smaller = waterfall; heights measured inside the peak range). Zero at a wavelength.
+  Sliders (as under LC viewer's spectrum): a range slider for the wavelength and one for the absorbance / intensity
+    under the spectra - drag an end, or the band between the ends to move the range, or type the limits. Moving Y
+    switches Auto Y off; Auto Y on = y follows the spectra again; Reset axes (F) = everything. Mouse zooms move the
+    sliders too. With UV-vis and fluorescence in two panels a drop-down picks the panel the Y slider sets. The lambda
+    cursor has its own slider (0.5 nm steps); the Map has one for the wavelength and one for the moment / pH / ...
   Smoothing and derivatives (third row of the display bar):
     Smoothing: Savitzky-Golay (window in points, polynomial order), moving average (window) or Gaussian (sigma, nm).
     Derivative: 1st or 2nd, by Savitzky-Golay (the window polynomial's derivative: smooths as it goes; window, order)
@@ -85,7 +91,10 @@ Using it
       falling (up to 2 more of that width), and the second order at 2 x Ex +- 1.5 x (both slits) (broader); for an
       excitation scan the same around Em and Em / 2. Readings at the detector ceiling (1000 a.u.) too.
     Peaks also need 0.005 at least (a flat blank has none) and are searched in each unmasked stretch on its own.
-  Kinetics (Ctrl+K): the value at one or more wavelengths against time over the ticked spectra. Time from the file
+  Kinetics (Ctrl+K): empty until a wavelength is chosen (type one or more, or "Use in kinetics" under the spectra;
+    not remembered between sessions). "only from ... to" keeps the spectra (and table rows) whose x - time, pH, the
+    condition - lies in that interval; the fit's own x range narrows further.
+    Then the value at those wavelengths against time over the ticked spectra. Time from the file
     name (..._t30min, ..._t2h, ..._t0_...) or the collection time stored in the file; "automatic" uses the names when
     any of them holds a time. A / A0 divides each series by its first point. When the same spectrum name comes back
     in several files (multi-cell runs: reacao, controle; a trailing number is ignored, so controle_50 is in the

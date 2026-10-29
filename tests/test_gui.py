@@ -165,3 +165,25 @@ def test_many_scans_drawn_as_one_collection(app, dsw_file):
     assert ax.get_ylim()[1] == pytest.approx(0.9, abs=0.1)
     assert w.peak_table.rowCount() == 60
     w.close()
+
+
+def test_kinetics_run_separated_by_cell(app, tmp_path, monkeypatch):
+    import spectra_viewer
+    from test_reader import _bsk
+    w = spectra_viewer.MainWindow([_bsk(tmp_path)])
+    w.redraw_now()
+    top = w.tree.topLevelItem(0)
+    assert [top.child(k).text(0) for k in range(top.childCount())] == [
+        'Sample1   (4 scans, 0–15 min)', 'Sample2   (4 scans, 0–15 min)', 'Baselines   (1)', 'Time traces   (1)']
+    s1 = [w.colors[id(top.child(0).child(k).data(0, spectra_viewer.ROLE_TRACE))] for k in range(4)]
+    assert len(set(s1)) == 4                                   # each scan of a cell its own shade (by time)
+    top.child(1).setCheckState(0, spectra_viewer.QtCore.Qt.CheckState.Unchecked)   # untick a whole cell
+    w.redraw_now()
+    assert {t.name.split('_')[0] for t in w.all_traces()} == {'Sample1'}
+    top.child(1).setCheckState(0, spectra_viewer.QtCore.Qt.CheckState.Checked)
+    w.layout_mode.setCurrentIndex(2); w.redraw_now()            # Panel per series
+    assert len(w.spec_plot.panels) == 2
+    monkeypatch.setattr(spectra_viewer.QtWidgets.QFileDialog, 'getExistingDirectory', lambda *a: str(tmp_path))
+    w.export_series()
+    assert (tmp_path / 'run_Sample1.csv').exists() and (tmp_path / 'run_Sample2.csv').exists()
+    w.close()

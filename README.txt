@@ -91,6 +91,12 @@ Using it
   UV-vis and fluorescence together: Layout Panels = absorbance above, fluorescence below, one wavelength axis (x zoom
     and pan move both, y each its own), like LC viewer's PDA and MS plots; One plot = together, fluorescence on a
     right-hand axis (Normalize: one scale - absorption against emission, the Stokes shift).
+  Series separated automatically: when a file holds several series - the cells of a kinetics run (Sample1_k,
+    Sample2_k, ...), reacao / controle - the list shows a branch per series ("Sample1 (97 scans, 0-480 min)"; ticking
+    it ticks all its scans), plus "Baselines" and "Time traces". A kinetics run's cells are coloured each in its own
+    shade (Blues, Reds, Greens, ...), light for the early scans to dark for the late ones (one cell: viridis).
+    Layout "Panel per series" = one panel per series on a shared wavelength axis (8 at most). File > Export each
+    series to its own CSV = one CSV of the ticked spectra per series, named <file>_<series>.csv.
   Table under the plot: type (UV-vis / Fluor. emission, Ex 445 nm), lambda max (the highest band inside the search
     range, else the highest point), its value, the value at the cursor (optionally averaged), the peaks.
   Mask cutoff / scatter (on by default) draws faintly, and leaves out of lambda max, peaks, kinetics, the y scale and

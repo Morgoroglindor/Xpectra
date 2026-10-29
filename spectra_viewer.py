@@ -37,6 +37,8 @@ COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E3
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
 PEAK_HEADER = ['Spectrum', 'Type', 'λmax (nm)', 'Value at λmax', 'Value at cursor', 'Peaks (nm)']
 KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'))
+MAX_PANELS = 8                                              # Panel per series: at most this many panels
+SERIES_MAPS = ('Blues', 'Reds', 'Greens', 'Oranges', 'Purples', 'Greys', 'YlOrBr', 'PuRd')   # a kinetics run's cells
 MANY_LINES = 40                                             # more spectra than this: drawn as one collection (fast)
 MAX_PEAK_LABELS = 6                                         # label the peaks of at most this many spectra
 ROLE_TRACE = QtCore.Qt.ItemDataRole.UserRole
@@ -151,6 +153,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction(A['export'])
         a = m.addAction('Export the &peaks table…'); a.triggered.connect(self.export_peaks)
         a = m.addAction('Export the &kinetics table…'); a.triggered.connect(self.export_kinetics)
+        a = m.addAction('Export each &series to its own CSV…'); a.triggered.connect(self.export_series)
         a = m.addAction('Export the &map…'); a.triggered.connect(self.export_map)
         a = m.addAction('Export the fit &results…'); a.triggered.connect(self.export_fits)
         m.addAction(A['figure'])
@@ -271,10 +274,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.offset = spin(0.05, 5, 1.1, 0.1, 2, ' ×', 72)
         self.offset.setToolTip('Stack spacing, in heights of the tallest spectrum of its panel (1.1 = no overlap;\n'
                                'smaller values make a waterfall)')
-        self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot'])
+        self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot', 'Panel per series'])
         self.layout_mode.setToolTip('When UV-vis and fluorescence spectra are both ticked:\n'
                                     'Panels: absorbance above, fluorescence below, on one wavelength axis.\n'
-                                    'One plot: together, fluorescence on a right-hand axis (Normalize: one scale).')
+                                    'One plot: together, fluorescence on a right-hand axis (Normalize: one scale).\n'
+                                    'Panel per series: each series in its own panel - the cells of a kinetics run, or\n'
+                                    'reacao / controle - on one wavelength axis.')
         self.sm_method = QtWidgets.QComboBox()
         for k, t in spectra.SMOOTHING:
             self.sm_method.addItem(t, k)
@@ -537,22 +542,35 @@ class MainWindow(QtWidgets.QMainWindow):
         self._show_details()
 
     def _add_file(self, f, at=None):
+        """A file in the list: its spectra under it - for a kinetics run (several series, e.g. the cells of a .BSK)
+        in a branch per series, and the baselines and time traces in branches of their own."""
         self._building = True
         try:
             item = QtWidgets.QTreeWidgetItem([os.path.basename(f.path)])
             item.setToolTip(0, f.path)
             item.setData(0, ROLE_TRACE, f)
             item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable | QtCore.Qt.ItemFlag.ItemIsAutoTristate)
-            for t in f.entries:
-                if id(t) not in self.colors:
-                    self.colors[id(t)] = COLORS[self._next_color % len(COLORS)]; self._next_color += 1
-                child = QtWidgets.QTreeWidgetItem([self._trace_text(t)])
-                child.setData(0, ROLE_TRACE, t)
-                child.setFlags(child.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-                child.setCheckState(0, QtCore.Qt.CheckState.Checked)
-                child.setIcon(0, swatch(self.colors[id(t)]))
-                child.setToolTip(0, 'Double-click the colour to change it')
-                item.addChild(child)
+            branches = self._branches(f)
+            self._colour(f, branches)
+            for title, members in branches:
+                parent = item
+                if title is not None:
+                    parent = QtWidgets.QTreeWidgetItem([title])
+                    parent.setData(0, ROLE_TRACE, Branch(title, members))
+                    parent.setFlags(parent.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable
+                                    | QtCore.Qt.ItemFlag.ItemIsAutoTristate)
+                    parent.setToolTip(0, 'Tick / untick the whole series')
+                    item.addChild(parent)
+                for t in members:
+                    child = QtWidgets.QTreeWidgetItem([self._trace_text(t)])
+                    child.setData(0, ROLE_TRACE, t)
+                    child.setFlags(child.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                    child.setCheckState(0, QtCore.Qt.CheckState.Checked)
+                    child.setIcon(0, swatch(self.colors[id(t)]))
+                    child.setToolTip(0, 'Double-click the colour to change it')
+                    parent.addChild(child)
+                if title is not None and members:
+                    parent.setIcon(0, swatch(self.colors[id(members[-1])]))
             if at is None:
                 self.files.append(f); self.tree.addTopLevelItem(item)
             else:
@@ -563,6 +581,52 @@ class MainWindow(QtWidgets.QMainWindow):
         finally:
             self._building = False
         return item
+
+    @staticmethod
+    def _branches(f):
+        """[(title or None, members)]: None = directly under the file. A run with several series (the cells of a
+        .BSK, reacao / controle) gets a branch per series - automatically separated - plus 'Baselines' and
+        'Time traces'."""
+        traces = getattr(f, 'traces', [])
+        scans = [t for t in traces if not t.is_blank]
+        blanks = [t for t in traces if t.is_blank]
+        columns = getattr(f, 'columns', [])
+        kinetic = any(t.elapsed is not None for t in scans)
+        keys = spectra.series_names(scans) if scans else [None]
+        if keys == [None] and not (kinetic and (blanks or columns)):
+            return [(None, list(f.entries))]
+        out = []
+        for k in keys:
+            members = [t for t in scans if k is None or spectra.series_key(t.name) == k]
+            times = [t.elapsed for t in members if t.elapsed is not None]
+            span = f', {min(times):.0f}–{max(times):.0f} min' if times else ''
+            out.append((f'{k or "Spectra"}   ({len(members)} scan{"s" * (len(members) != 1)}{span})', members))
+        if blanks:
+            out.append((f'Baselines   ({len(blanks)})', blanks))
+        if columns:
+            out.append((f'Time traces   ({len(columns)})', list(columns)))
+        return out
+
+    def _colour(self, f, branches):
+        """Colours for a new file: a kinetics run gets each series in its own shade, light (early) to dark (late);
+        everything else the usual sequence."""
+        kinetic = any(getattr(t, 'elapsed', None) is not None for t in getattr(f, 'traces', []))
+        series = [(title, m) for title, m in branches if m and isinstance(m[0], cary_reader.Trace) and not m[0].is_blank]
+        if kinetic:
+            import matplotlib
+            for n, (_title, members) in enumerate(series):
+                cmap = matplotlib.colormaps['viridis' if len(series) == 1 else SERIES_MAPS[n % len(SERIES_MAPS)]]
+                order = sorted(members, key=lambda t: (t.elapsed is None, t.elapsed or 0))
+                for j, t in enumerate(order):
+                    pos = j / max(len(order) - 1, 1)
+                    pos = 0.9 * pos if len(series) == 1 else 0.35 + 0.65 * pos
+                    self.colors.setdefault(id(t), matplotlib.colors.to_hex(cmap(pos)))
+        for t in f.entries:
+            if id(t) not in self.colors:
+                if isinstance(t, cary_reader.Trace) and t.is_blank and kinetic:
+                    self.colors[id(t)] = '#9E9E9E'
+                else:
+                    self.colors[id(t)] = COLORS[self._next_color % len(COLORS)]; self._next_color += 1
 
     def _trace_text(self, t):
         if isinstance(t, cary_reader.Column):
@@ -612,25 +676,33 @@ class MainWindow(QtWidgets.QMainWindow):
         for o, t in zip(old, nf.entries):                    # the replacement keeps the colours
             self.colors[id(t)] = self.colors.get(id(o), COLORS[0])
         new = self._add_file(nf, at)
-        self.tree.setCurrentItem(new.child(0) if new.childCount() > 1 else new)
+        first = next(self._leaves(new), None)
+        self.tree.setCurrentItem(first if first is not None and new.childCount() > 1 else new)
         add_recent(path)
         self.redraw()
 
     # ------------------------------------------------------------------------------------------ the list
+    def _leaves(self, item=None):
+        """The items of single spectra / time traces under item (every file when None), at any depth."""
+        tops = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())] if item is None else [item]
+        stack = list(reversed(tops))
+        while stack:
+            it = stack.pop()
+            if isinstance(it.data(0, ROLE_TRACE), (cary_reader.Trace, cary_reader.Column)):
+                yield it
+            else:
+                stack.extend(it.child(k) for k in range(it.childCount() - 1, -1, -1))
+
     def all_traces(self, ticked_only=True, for_plot=True):
         out = []
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            f = it.data(0, ROLE_TRACE)
-            for k in range(it.childCount()):
-                ch = it.child(k)
-                t = ch.data(0, ROLE_TRACE)
-                if not isinstance(t, cary_reader.Trace):    # a kinetics table column: see table_columns()
-                    continue
-                if for_plot and t.is_blank and self.hide_blanks.isChecked():
-                    continue
-                if not ticked_only or ch.checkState(0) == QtCore.Qt.CheckState.Checked:
-                    out.append(t)
+        for ch in self._leaves():
+            t = ch.data(0, ROLE_TRACE)
+            if not isinstance(t, cary_reader.Trace):        # a kinetics table column: see table_columns()
+                continue
+            if for_plot and t.is_blank and self.hide_blanks.isChecked():
+                continue
+            if not ticked_only or ch.checkState(0) == QtCore.Qt.CheckState.Checked:
+                out.append(t)
         return out
 
     def column_name(self, col, cols):
@@ -640,38 +712,27 @@ class MainWindow(QtWidgets.QMainWindow):
     def table_columns(self):
         """The ticked columns of the open kinetics tables (CSV files of time against values)."""
         out = []
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            for k in range(it.childCount()):
-                ch = it.child(k)
-                t = ch.data(0, ROLE_TRACE)
-                if isinstance(t, cary_reader.Column) and ch.checkState(0) == QtCore.Qt.CheckState.Checked:
-                    out.append(t)
+        for ch in self._leaves():
+            t = ch.data(0, ROLE_TRACE)
+            if isinstance(t, cary_reader.Column) and ch.checkState(0) == QtCore.Qt.CheckState.Checked:
+                out.append(t)
         return out
 
     def tick_all(self, on):
         self._building = True
         st = QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            for k in range(it.childCount()):
-                it.child(k).setCheckState(0, st)
+        for ch in self._leaves():
+            ch.setCheckState(0, st)
         self._building = False
         self.redraw()
 
     def tick_selected(self):
         sel = set()
-        for it in self.tree.selectedItems():
-            if it.parent() is None:
-                sel |= {id(it.child(k)) for k in range(it.childCount())}
-            else:
-                sel.add(id(it))
+        for it in self.tree.selectedItems():                # a file or a series: everything under it
+            sel |= {id(ch) for ch in self._leaves(it)}
         self._building = True
-        for i in range(self.tree.topLevelItemCount()):
-            it = self.tree.topLevelItem(i)
-            for k in range(it.childCount()):
-                ch = it.child(k)
-                ch.setCheckState(0, QtCore.Qt.CheckState.Checked if id(ch) in sel else QtCore.Qt.CheckState.Unchecked)
+        for ch in self._leaves():
+            ch.setCheckState(0, QtCore.Qt.CheckState.Checked if id(ch) in sel else QtCore.Qt.CheckState.Unchecked)
         self._building = False
         self.redraw()
 
@@ -681,6 +742,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _item_double_clicked(self, item, col):
         t = item.data(0, ROLE_TRACE)
+        if isinstance(t, Branch):
+            return
         if isinstance(t, (cary_reader.CaryFile, cary_reader.TableFile)):
             if len(t.entries) != 1:
                 return
@@ -691,11 +754,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self._refresh_swatches(); self.redraw()
 
     def _refresh_swatches(self):
+        for ch in self._leaves():
+            ch.setIcon(0, swatch(self.colors[id(ch.data(0, ROLE_TRACE))]))
         for i in range(self.tree.topLevelItemCount()):
             it = self.tree.topLevelItem(i)
-            for k in range(it.childCount()):
-                it.child(k).setIcon(0, swatch(self.colors[id(it.child(k).data(0, ROLE_TRACE))]))
-            if it.childCount() == 1:
+            if it.childCount() == 1 and isinstance(it.child(0).data(0, ROLE_TRACE), (cary_reader.Trace, cary_reader.Column)):
                 it.setIcon(0, it.child(0).icon(0))
 
     def _tree_menu(self, pos):
@@ -714,6 +777,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def _show_details(self):
         it = self.tree.currentItem()
         obj = it.data(0, ROLE_TRACE) if it is not None else None
+        if isinstance(obj, Branch):
+            scans = [t for t in obj.members if isinstance(t, cary_reader.Trace)]
+            times = [t.elapsed for t in scans if t.elapsed is not None]
+            lines = [f'{obj.title.split("   ")[0]}: {len(obj.members)} in this branch', '']
+            if times:
+                lines.append(f'run time {min(times):g} – {max(times):g} min')
+            lines += [t.name if isinstance(t, cary_reader.Column) else self._trace_text(t) for t in obj.members[:400]]
+            self.details.setPlainText('\n'.join(lines))
+            return
         if isinstance(obj, (cary_reader.CaryFile, cary_reader.TableFile)):
             obj = obj.entries[0]
         if obj is None:
@@ -874,7 +946,16 @@ class MainWindow(QtWidgets.QMainWindow):
         opts = self.options()
         groups = [(k, name, [t for t in traces if t.kind == k]) for k, name in KINDS]
         groups = [g for g in groups if g[2]]
-        if len(groups) > 1 and self.layout_mode.currentIndex() == 0:
+        keys = spectra.series_names(traces) if self.layout_mode.currentIndex() == 2 and traces else [None]
+        if keys != [None]:                                  # a panel per series (cell), MAX_PANELS at most
+            if len(keys) > MAX_PANELS:
+                self.statusBar().showMessage(f'{len(keys)} series: the first {MAX_PANELS} are shown (untick the others)',
+                                             6000)
+                keys = keys[:MAX_PANELS]
+            groups = [(None, k, [t for t in traces if spectra.series_key(t.name) == k]) for k in keys]
+            axes = c.layout(len(groups))
+            where = list(zip(axes, groups))
+        elif len(groups) > 1 and self.layout_mode.currentIndex() == 0:
             axes = c.layout(len(groups))
             where = [(ax, g) for ax, g in zip(axes, groups)]
         else:
@@ -895,8 +976,8 @@ class MainWindow(QtWidgets.QMainWindow):
             for ax in panels:
                 if self.cursor_wl is not None:
                     ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
-            panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 else traces[0].x_label)
-            if len(panels) == 1 and len(groups) > 1:        # one plot: the axes say what they hold
+            panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 and keys == [None] else traces[0].x_label)
+            if len(panels) == 1 and len(groups) > 1 and keys == [None]:   # one plot: the axes say what they hold
                 if opts.normalize:
                     panels[0].set_ylabel('Normalised (each to its maximum)')
                 else:
@@ -906,7 +987,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 for ax, (kind, name, group) in where:
                     if ax in panels:
                         ax.text(0.005, 0.985, name, transform=ax.transAxes, ha='left', va='top', fontsize=9,
-                                fontweight='bold', color=theme.T['muted'])
+                                fontweight='bold', color=theme.T['muted'], zorder=20,
+                                bbox=dict(fc=theme.T['fig_bg'], ec='none', alpha=0.85, pad=1.5))   # readable over lines
             for ax in panels:
                 hs, ls = ax.get_legend_handles_labels()
                 if ax in c.twins:
@@ -1204,7 +1286,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _default_name(self, suffix):
         tr = self.all_traces() or self.table_columns()
-        base = os.path.splitext(tr[0].file_name)[0] if len(tr) == 1 else (
+        one_file = len({t.path for t in tr}) == 1           # e.g. all the scans of one kinetics run
+        base = os.path.splitext(tr[0].file_name)[0] if one_file else (
             os.path.basename(os.path.dirname(tr[0].path)) if tr else 'spectra')
         return f'{base}_{suffix}'
 
@@ -1216,6 +1299,23 @@ class MainWindow(QtWidgets.QMainWindow):
             self.export_map()
         else:
             self.export_spectra()
+
+    def export_series(self):
+        """The ticked spectra of each series (the cells of a kinetics run, reacao / controle, ...) into a CSV each."""
+        tr = [t for t in self.all_traces() if not t.is_blank]
+        keys = spectra.series_names(tr) if tr else [None]
+        if keys == [None]:
+            self.statusBar().showMessage('The ticked spectra are one series: use Export CSV (Ctrl+E)', 6000); return
+        d = theme.settings().value('export_dir', '') or theme.settings().value('last_dir', '')
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, 'Export each series into this folder', d)
+        if not folder:
+            return
+        theme.settings().setValue('export_dir', folder)
+        base = self._default_name('').rstrip('_')
+        for k in keys:
+            members = [t for t in tr if spectra.series_key(t.name) == k]
+            spectra.write_spectra_csv(os.path.join(folder, f'{base}_{_safe(k)}.csv'), members, self.options())
+        self.statusBar().showMessage(f'Saved {len(keys)} series ({", ".join(keys)}) to {folder}', 8000)
 
     def export_map(self):
         if self.tabs.currentIndex() != 2:
@@ -1394,9 +1494,12 @@ class MainWindow(QtWidgets.QMainWindow):
 HELP = f"""<b>{APP_NAME} {__version__}</b> - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW, scanning
 kinetics .BSK), fluorescence (Cary Eclipse: .FBSW, .FDSW), the CSV the instruments export, and kinetics tables (CSV:
 time, values).<br><br>
-<b>Scanning kinetics (.BSK)</b>: every scan of every cell is listed (Sample1_1, Sample2_1, …); each cell is its own
-series, against the run time stored with each scan (x: "Time - automatic" or "kinetics run"). The run's baselines are
-hidden like cell blanks; time traces made in the Cary software (absorbance against time) appear in the Kinetics tab.
+<b>Scanning kinetics (.BSK)</b>: the cells are separated automatically - in the list each cell is a branch (Sample1
+(97 scans, 0–480 min), …) that ticks / unticks as a whole, and each cell's scans are drawn in their own colour, light
+(early) to dark (late). Layout "Panel per series" puts each cell in its own panel; File &gt; Export each series writes a
+CSV per cell. Each cell is its own series against the run time stored with each scan (x: "Time - automatic" or
+"kinetics run"). The run's baselines are a branch of their own, hidden like cell blanks; time traces made in the Cary
+software (absorbance against time) are a branch too and appear in the Kinetics tab.
 <br><br>
 <b>Open</b>: Ctrl+O (files), Ctrl+Shift+O (every .DSW of a folder), File &gt; Open recent, or drop files / folders on the
 window. Ctrl+PgUp / Ctrl+PgDn replace the selected file by the previous / next one of its folder.<br><br>
@@ -1462,6 +1565,18 @@ def add_recent(path):
     path = os.path.abspath(path)
     lst = [p for p in recent_files() if os.path.normcase(p) != os.path.normcase(path)]
     theme.settings().setValue('recent', [path] + lst[:7])
+
+
+class Branch:
+    """A series branch in the file list (the cells of a kinetics run): its title and the spectra under it."""
+
+    def __init__(self, title, members):
+        self.title, self.members = title, members
+
+
+def _safe(name):
+    """A file-name part from a series name."""
+    return re.sub(r'[^\w.-]+', '_', name).strip('_') or 'series'
 
 
 class _filling:

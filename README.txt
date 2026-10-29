@@ -144,6 +144,11 @@ Using it
     journal width; font / line width / grid / panel letters; PNG, TIFF (LZW), SVG, PDF, EPS.
   Report: PDF (summary, plots, tables over pages) or Excel (openpyxl: Files, Spectra, Peaks, Kinetics, Fit results,
     Map, About).
+  Paper-style plots (View menu; "Paper style" in the figure editor): as in Esteves et al., J. Nat. Prod. 2025, 88,
+    2301 - open axes, ticks out, Arial; time series grey (light -> black) with t0 orange and up/down arrows at the
+    bands that change most from the first spectrum to the last; kinetics as markers with red fits; d2 axis inverted.
+  Kinetics: time in min / h / s; epsilon presets HaloBeet 58000 and HBt (pH 7) 27000 M-1 cm-1 (1 cm) - EPS_PRESETS
+    in spectra_viewer.py.
   Language: View > Language > Portugues (i18n.py: a dictionary over the widgets; plots and messages stay English).
 
 Settings (theme, window position, recent files, the display options) are kept in the registry

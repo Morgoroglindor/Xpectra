@@ -52,8 +52,9 @@ def _drawers(win):
             'map': (win.map_tab.plot, win.map_tab.draw)}
 
 
-def render(win, panels, width_mm, height_mm, columns=1, font=8.0, line=1.0, grid=True, letters='(a)'):
-    """A new Figure with the plots named in panels ('spectra', 'kinetics', 'map'), columns side by side."""
+def render(win, panels, width_mm, height_mm, columns=1, font=8.0, line=1.0, grid=True, letters='(a)', paper=None):
+    """A new Figure with the plots named in panels ('spectra', 'kinetics', 'map'), columns side by side.
+    paper: True / False draws in paper style or not (Arial, open axes, ...); None: as the viewer does."""
     n = max(len(panels), 1)
     columns = max(1, min(columns, n))
     rows = math.ceil(n / columns)
@@ -61,6 +62,7 @@ def render(win, panels, width_mm, height_mm, columns=1, font=8.0, line=1.0, grid
     subs = fig.subfigures(rows, columns, squeeze=False)
     saved = dict(theme.T)
     traces = win.all_traces()
+    win._paper_override = paper
     try:
         theme.set('light')
         for k, name in enumerate(panels):
@@ -75,19 +77,24 @@ def render(win, panels, width_mm, height_mm, columns=1, font=8.0, line=1.0, grid
                 sub.suptitle(label, x=0.005, ha='left', fontsize=font + 1, fontweight='bold')   # room kept for it
         for sub in subs.flat[n:]:                           # an empty cell of the grid
             sub.set_facecolor('white')
-        _finish(fig, font, line, grid)
+        _finish(fig, font, line, grid, win.paper())
     finally:
         theme.T.clear(); theme.T.update(saved)
+        win._paper_override = None
     fig.set_facecolor('white')
     return fig
 
 
-def _finish(fig, font, line, grid):
-    """The chosen font size and line width over everything the draw functions made."""
+def _finish(fig, font, line, grid, paper=False):
+    """The chosen font size and line width over everything the draw functions made; paper: Arial, as journals ask."""
     small = max(font - 1, 4)
+    if paper:
+        for t in fig.findobj(Text):
+            t.set_fontfamily(['Arial', 'DejaVu Sans'])
     for ax in fig.get_axes():
         ax.tick_params(labelsize=small, width=0.6 * line, length=3)
         ax.xaxis.label.set_size(font); ax.yaxis.label.set_size(font); ax.title.set_size(font)
+        ax.xaxis.get_offset_text().set_size(small); ax.yaxis.get_offset_text().set_size(small)   # the "1e-5"
         for sp in ax.spines.values():
             sp.set_linewidth(0.7 * line)
         if not grid and ax.get_label() != '<colorbar>':
@@ -156,6 +163,13 @@ class FigureDialog(QtWidgets.QDialog):
         form.addRow('Line width', self.line)
         self.grid = QtWidgets.QCheckBox('Grid lines'); self.grid.setChecked(str(s.value('figure/grid', 'false')) == 'true')
         form.addRow('', self.grid)
+        self.paper = QtWidgets.QCheckBox('Paper style')
+        self.paper.setChecked(win.paper())
+        self.paper.setToolTip('Like a journal figure: Arial, open axes with ticks out, a time series grey with its '
+                              'first spectrum orange and arrows at the bands that change, kinetics as markers with '
+                              'red fits (View > Paper-style plots shows it on screen)')
+        self.paper.toggled.connect(self._later)
+        form.addRow('', self.paper)
         self.letters = QtWidgets.QComboBox()
         for k, t in LETTERS:
             self.letters.addItem(t, k)
@@ -213,7 +227,8 @@ class FigureDialog(QtWidgets.QDialog):
 
     def figure(self):
         return render(self.win, self.panels(), self.width.value(), self.height.value(), self.columns.value(),
-                      self.font.value(), self.line.value(), self.grid.isChecked(), self.letters.currentData())
+                      self.font.value(), self.line.value(), self.grid.isChecked(), self.letters.currentData(),
+                      self.paper.isChecked())
 
     def update_preview(self):
         if not self.panels():

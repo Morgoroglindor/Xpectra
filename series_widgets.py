@@ -187,13 +187,25 @@ class FitControls(QtWidgets.QWidget):
         return on, model, num(lo), num(hi), tuple(p for p in share.split(',') if p)
 
 
-def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None):
+PAPER_MARKS = (('s', True), ('o', False), ('^', True), ('D', False), ('v', True), ('o', True))
+
+
+def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False):
     """Plot [(label, colour, x, y), ...] on ax with their fits (one at a time, or a global fit sharing parameters);
-    with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only)."""
+    with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only).
+    paper: journal style - dark grey markers (filled square, open circle, ...) without lines, fits solid red."""
     on, model, lo, hi = fit_settings[:4]
     shared = fit_settings[4] if len(fit_settings) > 4 else ()
     arrays = [(label, col, np.asarray(x, float), np.asarray(y, float)) for label, col, x, y in series]
-    for label, col, x, y in arrays:
+    marks = {}
+    for k, (label, col, x, y) in enumerate(arrays):
+        if paper:
+            m, filled = PAPER_MARKS[k % len(PAPER_MARKS)]
+            grey = '#404040'
+            marks[k] = (m, filled)
+            ax.plot(x, y, m, color=grey, mfc=grey if filled else 'white', mec=grey, ms=5, mew=0.9, label=label,
+                    zorder=3)
+            continue
         ax.plot(x, y, 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2, alpha=0.55 if on else 1.0,
                 label=label)
     if not on or not arrays:
@@ -203,7 +215,7 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None):
     else:
         fits = [fitting.fit(model, x, y, lo, hi, x_unit) for _l, _c, x, y in arrays]
     out = []
-    for (label, col, x, y), r in zip(arrays, fits):
+    for k, ((label, col, x, y), r) in enumerate(zip(arrays, fits)):
         out.append((label, r))
         if not r.ok:
             continue
@@ -211,10 +223,18 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None):
         a = lo if lo is not None else float(np.min(x[fin]))
         b = hi if hi is not None else float(np.max(x[fin]))
         xs = np.linspace(a, b, 300)
-        ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
+        if paper:
+            ax.plot(xs, r.curve(xs), '-', color='#E3120B', lw=1.3, label='_nolegend_', zorder=4)
+        else:
+            ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
         if ax_res is not None:
             m = fin & np.isfinite(y) & (x >= a) & (x <= b)
-            ax_res.plot(x[m], y[m] - r.curve(x[m]), 'o', color=col, ms=3.5)
+            if paper:
+                mk, filled = marks[k]
+                ax_res.plot(x[m], y[m] - r.curve(x[m]), mk, color='#404040', mfc='#404040' if filled else 'white',
+                            ms=3.5)
+            else:
+                ax_res.plot(x[m], y[m] - r.curve(x[m]), 'o', color=col, ms=3.5)
     if ax_res is not None:
         ax_res.axhline(0, color=theme.T['fig_fg'], lw=0.8, alpha=0.6)
         ax_res.set_ylabel('Residual')

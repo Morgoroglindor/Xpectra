@@ -12,6 +12,15 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    '&Paper-style plots': 'Gráficos estilo &artigo', 'Paper style': 'Estilo de artigo', 'time in': 'tempo em',
+    'Custom': 'Personalizado',
+    'Plots like a journal figure: open axes, ticks out, no grid; a time series grey (light to black) with the first '
+    'spectrum orange and arrows at the bands that rise and fall; kinetics as markers with red fits':
+        'Gráficos como figura de revista: eixos abertos, marcas para fora, sem grade; uma série temporal em cinza '
+        '(claro a preto) com o primeiro espectro laranja e setas nas bandas que sobem e descem; cinética como '
+        'marcadores com ajustes vermelhos',
+    'ε of a compound (at its absorption maximum, 1 cm): sets the ε field':
+        'ε de um composto (no máximo de absorção, 1 cm): preenche o campo ε',
     # menus
     '&File': '&Arquivo', '&Navigate': '&Navegar', '&View': '&Exibir', '&Analysis': 'A&nálise', '&Help': 'A&juda',
     '&Theme': '&Tema', '&Light': '&Claro', '&Dark': '&Escuro', '&Follow system': '&Seguir o sistema',

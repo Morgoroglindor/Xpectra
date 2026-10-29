@@ -14,6 +14,7 @@ import re
 import sys
 
 import numpy as np
+from matplotlib import colors as matplotlib_colors
 from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
@@ -43,6 +44,35 @@ SERIES_MAPS = ('Blues', 'Reds', 'Greens', 'Oranges', 'Purples', 'Greys', 'YlOrBr
 MANY_LINES = 40                                             # more spectra than this: drawn as one collection (fast)
 MAX_PEAK_LABELS = 6                                         # label the peaks of at most this many spectra
 ROLE_TRACE = QtCore.Qt.ItemDataRole.UserRole
+
+
+# ε (M⁻¹ cm⁻¹, at the absorption maximum, 1 cm) of the lab's compounds - the "As concentration" list in Kinetics
+EPS_PRESETS = (('Custom', None), ('HaloBeet', 58000.0), ('HBt (betalamic acid), pH 7', 27000.0))
+TIME_UNITS = ('min', 'h', 's')
+PAPER_FIRST = '#E8930C'                                     # paper style: the first spectrum of a time series
+PAPER_FIT = '#E3120B'                                       # paper style: fitted curves
+
+
+def paper_axes(c, invert=False):
+    """Paper style on a drawn canvas: open axes (left and bottom; a twin keeps its right), ticks out, no grid, legends
+    without a frame, a fluorescence twin dotted; invert: a 2nd derivative with its bands (minima) pointing up."""
+    for ax in c.panels:
+        ax.grid(False)
+        ax.spines['top'].set_visible(False)
+        twin = c.twins.get(ax)
+        ax.spines['right'].set_visible(False)
+        ax.tick_params(direction='out', top=False, right=False, which='both')
+        if invert and not ax.yaxis_inverted() and ax.get_label() != 'residuals':
+            ax.invert_yaxis()
+        if twin is not None:
+            twin.spines['top'].set_visible(False)
+            twin.tick_params(direction='out', which='both')
+            for ln in twin.lines:
+                ln.set_linestyle(':')
+        for a in (ax, twin):
+            leg = a.get_legend() if a is not None else None
+            if leg is not None:
+                leg.set_frame_on(False)
 
 
 def natural_key(s):
@@ -79,6 +109,8 @@ def spin(lo, hi, val, step=1.0, dec=1, suffix='', width=78):
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    _paper_override = None                                  # the figure editor's paper style
+
     def __init__(self, paths=()):
         super().__init__()
         theme.register_window(self)
@@ -176,6 +208,12 @@ class MainWindow(QtWidgets.QMainWindow):
         vm = self.menuBar().addMenu('&View')
         self.theme_menu = theme.add_menu(self, vm)
         vm.addAction(A['theme'])
+        self.paper_act = vm.addAction('&Paper-style plots'); self.paper_act.setCheckable(True)
+        self.paper_act.setToolTip('Plots like a journal figure: open axes, ticks out, no grid; a time series grey '
+                                  '(light to black) with the first spectrum orange and arrows at the bands that rise '
+                                  'and fall; kinetics as markers with red fits')
+        self.paper_act.setChecked(str(theme.settings().value('paper_style', 'false')).lower() == 'true')
+        self.paper_act.toggled.connect(self._paper_toggled)
         vm.addAction(A['kinetics']); vm.addAction(A['map'])
         vm.addSeparator()
         i18n.add_menu(self, vm)
@@ -482,6 +520,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.k_lines = QtWidgets.QCheckBox('Lines'); self.k_lines.setChecked(True)
         self.k_lines.toggled.connect(lambda *_: self.redraw())
         h.addWidget(self.k_lines)
+        self.k_tunit = QtWidgets.QComboBox()
+        for u in TIME_UNITS:
+            self.k_tunit.addItem(u, u)
+        self.k_tunit.setToolTip('The unit of a time x (the fits follow: k in min⁻¹, h⁻¹ or s⁻¹; "only from … to" '
+                                'in this unit too)')
+        self.k_tunit.currentIndexChanged.connect(lambda *_: self.redraw())
+        h.addWidget(QtWidgets.QLabel('time in')); h.addWidget(self.k_tunit)
         h.addStretch(1)
         note = QtWidgets.QLabel('Uses the ticked spectra and the display options of the Spectra tab (smooth, zero, normalise).')
         note.setStyleSheet(f"color: {theme.T['muted']};")
@@ -494,12 +539,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.k_conc.setToolTip('Plot (and fit) c = A / (ε·l) in µM instead of the absorbance (Beer-Lambert)')
         self.k_eps = spin(1, 2e6, 10000, 1000, 0, ' M⁻¹cm⁻¹', 140)
         self.k_eps.setToolTip('Molar absorption coefficient ε at the chosen wavelength')
+        self.k_compound = QtWidgets.QComboBox()
+        for name, eps in EPS_PRESETS:
+            self.k_compound.addItem(name if eps is None else f'{name} ({eps:,.0f})'.replace(',', ' '), eps)
+        self.k_compound.setToolTip('ε of a compound (at its absorption maximum, 1 cm): sets the ε field')
+        self.k_compound.currentIndexChanged.connect(self._compound_chosen)
         self.k_path = spin(0.01, 10, 1.0, 0.1, 2, ' cm', 80); self.k_path.setToolTip('Path length l')
         for w in (self.k_conc,):
             w.toggled.connect(lambda *_: self.redraw())
         for w in (self.k_eps, self.k_path):
             w.valueChanged.connect(lambda *_: self.redraw())
-        frow.addWidget(self.k_conc); frow.addWidget(QtWidgets.QLabel('ε')); frow.addWidget(self.k_eps)
+        self.k_eps.valueChanged.connect(lambda *_: self._sync_compound())
+        frow.addWidget(self.k_conc); frow.addWidget(self.k_compound)
+        frow.addWidget(QtWidgets.QLabel('ε')); frow.addWidget(self.k_eps)
         frow.addWidget(QtWidgets.QLabel('l')); frow.addWidget(self.k_path)
         frow.addSpacing(12)
         b = QtWidgets.QPushButton('Arrhenius / Eyring…')
@@ -1073,7 +1125,7 @@ class MainWindow(QtWidgets.QMainWindow):
         panels = c.panels
         if traces:
             for ax in panels:
-                if self.cursor_wl is not None:
+                if self.cursor_wl is not None and not self.paper():
                     ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
             panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 and keys == [None] else traces[0].x_label)
             if len(panels) == 1 and len(groups) > 1 and keys == [None]:   # one plot: the axes say what they hold
@@ -1102,6 +1154,8 @@ class MainWindow(QtWidgets.QMainWindow):
             ax.set_xticks([]); ax.set_yticks([])
         c.style()
         c.apply_view()
+        if self.paper() and traces:
+            paper_axes(c, invert=opts.deriv == 2)
         c.draw_idle()
         if canvas is None:
             self._fill_peak_table(rows)
@@ -1124,9 +1178,13 @@ class MainWindow(QtWidgets.QMainWindow):
         tallest = max(heights, default=1.0)
         step = self.offset.value() * (tallest or 1.0) if mode == 2 else 0.0
         rows, placed, faint, spans, inside, lines, every = [], [], [], [], [], [], []
+        paper = self.paper()
+        look = self._paper_look(data) if paper else {}
+        if paper:
+            label_peaks = False                             # a journal figure: the bands are named in the text
         for i, (t, x, y) in enumerate(data):
             off = i * step
-            col = self.colors.get(id(t), COLORS[0])
+            col = look.get(id(t), (self.colors.get(id(t), COLORS[0]),))[0]
             lines.append((x, y + off, col, t.label))
             inside.append(y[(x >= lo) & (x <= hi) & np.isfinite(y)] + off)
             every.append(y[np.isfinite(y)] + off)
@@ -1164,8 +1222,9 @@ class MainWindow(QtWidgets.QMainWindow):
             ax.add_collection(LineCollection([np.column_stack([x, y]) for x, y, _c, _l in lines],
                                              colors=[c for *_xy, c, _l in lines], linewidths=0.9), autolim=False)
         else:
-            for x, y, col, label in lines:
-                ax.plot(x, y, color=col, lw=1.3, label=label)
+            for (x, y, col, label), (t, _x, _y) in zip(lines, data):
+                lw, z = look.get(id(t), (None, 1.3, 2))[1:]
+                ax.plot(x, y, color=col, lw=lw, label=label, zorder=z)
         # the y scale from the data drawn (a derivative: from the peak range, not the spikes at the cutoff edge)
         vals = np.concatenate(inside if opts.deriv else every) if lines else np.array([])
         if len(vals):
@@ -1188,6 +1247,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 ax.axvspan(a, b, color=theme.T['fig_grid'], alpha=0.25, lw=0, zorder=0)
         if self.iso_on.isChecked() and mode != 2:
             self._mark_isosbestic(ax, data)
+        if paper and mode != 2 and not opts.deriv and len(data) >= 3:
+            self._trend_arrows(ax, data, lo, hi)
         unit = ('Δ ' if sub is not None else '') + (spectra.y_label(traces[0], opts) if traces else '')
         ax.set_ylabel(unit + {0: '', 1: ' (normalised)', 2: ' (stacked)'}[mode])
         return rows
@@ -1244,6 +1305,100 @@ class MainWindow(QtWidgets.QMainWindow):
             return list(items)
         order = sorted(range(len(items)), key=lambda i: (vals[i] is None, vals[i] if vals[i] is not None else 0, i))
         return [items[i] for i in order]
+
+    def paper(self):
+        """Paper-style plots: the View menu's choice, or the figure editor's while it draws."""
+        return self._paper_override if self._paper_override is not None else self.paper_act.isChecked()
+
+    def _paper_toggled(self, on):
+        theme.settings().setValue('paper_style', 'true' if on else 'false')
+        self.redraw()
+
+    def _paper_look(self, data):
+        """{id(trace): (colour, line width, zorder)} for paper style: the spectra of a time series grey, light (early)
+        to black (late), its first spectrum orange on top (as in J. Nat. Prod. 2025, 88, 2301, Fig. 5); a series
+        along pH / Ex / ... keeps its colours; a lone spectrum is black."""
+        traces = [t for t, _x, _y in data]
+        source = spectra.resolve_source(traces, self.k_var.state()[0])
+        timed = spectra.variable_label(source).startswith('Time') or source == 'order'
+        key = _series_of(traces)
+        groups = {}
+        for t, _x, _y in self._in_series_order(data):
+            groups.setdefault(key(t), []).append(t)
+        out = {}
+        for members in groups.values():
+            n = len(members)
+            if n == 1 and len(groups) == 1:
+                out[id(members[0])] = ('#000000', 1.3, 2)
+            elif timed and n > 1:
+                out[id(members[0])] = (PAPER_FIRST, 1.6, 3)
+                for j, t in enumerate(members[1:]):
+                    g = 0.75 * (1 - j / max(n - 2, 1))
+                    out[id(t)] = (matplotlib_colors.to_hex((g, g, g)), 0.8 if n > 8 else 1.1, 2)
+        return out
+
+    def _trend_arrows(self, ax, data, lo, hi):
+        """Paper style: per series (3 spectra or more, in series order) an arrow above the band that rises most
+        (up) and the one that falls most (down) from the first spectrum to the last, with its wavelength."""
+        key = _series_of([t for t, _x, _y in data])
+        groups = {}
+        for t, x, y in self._in_series_order(data):
+            groups.setdefault(key(t), []).append((x, y))
+        groups = [m for m in groups.values() if len(m) >= 3]
+        if len(groups) != 1:                                # several series on one axis: arrows would mix them up
+            return
+        members = groups[0]
+        grid = members[0][0]
+        Z = np.array([np.interp(grid, x, y, left=np.nan, right=np.nan) for x, y in members])
+        inr = (grid >= lo) & (grid <= hi) & np.isfinite(Z).all(axis=0)
+        if inr.sum() < 5:
+            return
+        g, Z = grid[inr], Z[:, inr]
+        d = Z[-1] - Z[0]
+        span = float(np.nanmax(Z) - np.nanmin(Z)) or 1.0
+        top = float(np.nanmax(Z))
+        y0, y1 = ax.get_ylim()
+        marks = []
+        for i, up in ((int(np.argmax(d)), True), (int(np.argmin(d)), False)):
+            if abs(d[i]) < 0.05 * span:
+                continue
+            wl = float(g[i])
+            if any(abs(wl - w) < 15 for w, _u in marks):
+                continue
+            marks.append((wl, up))
+        for wl, up in marks:
+            head = float(np.nanmax(Z[:, np.argmin(np.abs(g - wl))])) + 0.04 * span
+            tail = head + 0.13 * span
+            a, b = (tail, head) if not up else (head, tail)
+            ax.annotate('', xy=(wl, b), xytext=(wl, a), zorder=16,
+                        arrowprops=dict(arrowstyle='-|>', color=theme.T['fig_fg'], lw=1.2, mutation_scale=9))
+            ax.annotate(f'{wl:.0f} nm', (wl, tail), xytext=(4, -2), textcoords='offset points', ha='left',
+                        va='top', fontsize=9, color=theme.T['fig_fg'], zorder=16)
+        if marks:
+            ax.set_ylim(y0, max(y1, top + 0.22 * span))
+        self._trends = [(wl, 'up' if up else 'down') for wl, up in marks]
+
+    def _time_factor(self, traces):
+        """Minutes -> the Kinetics tab's time unit (1 when x is not a time)."""
+        if not self.k_var.label(traces).startswith('Time'):
+            return 1
+        return {'min': 1, 'h': 1 / 60, 's': 60}[self.k_tunit.currentData()]
+
+    def k_xlabel(self, traces):
+        lab = self.k_var.label(traces)
+        return lab.replace('(min)', f'({self.k_tunit.currentData()})') if lab.startswith('Time') else lab
+
+    def _compound_chosen(self, *_):
+        eps = self.k_compound.currentData()
+        if eps is not None:
+            self.k_eps.setValue(eps)
+
+    def _sync_compound(self):
+        """The compound list follows a typed ε: its name when the value is one of them, else Custom."""
+        i = self.k_compound.findData(self.k_eps.value())
+        self.k_compound.blockSignals(True)
+        self.k_compound.setCurrentIndex(i if i >= 0 else 0)
+        self.k_compound.blockSignals(False)
 
     def _mark_isosbestic(self, ax, data):
         """The isosbestic points of each series (3 spectra or more) as crosses with their wavelength."""
@@ -1321,6 +1476,9 @@ class MainWindow(QtWidgets.QMainWindow):
         """The rows of the Kinetics tab: spectra with x inside the interval (without an x: kept, listed last)."""
         source, key = self.k_var.state()
         rows = spectra.kinetics(traces, self.kinetics_wavelengths(), self.options(), source, self.k_win.value(), key)
+        f = self._time_factor(traces)
+        if f != 1:
+            rows = [(r[0], None if r[1] is None else r[1] * f, *r[2:]) for r in rows]
         lo, hi = self.k_interval()
         return [r for r in rows if r[1] is None or ((lo is None or r[1] >= lo) and (hi is None or r[1] <= hi))]
 
@@ -1328,6 +1486,8 @@ class MainWindow(QtWidgets.QMainWindow):
         c = canvas or self.kin_plot
         fitting_on = self.k_fit.settings()[0]
         ax, ax_res = (c.layout(2, heights=[3, 1]) if fitting_on else (c.layout(1)[0], None))
+        if ax_res is not None:
+            ax_res.set_label('residuals')
         cols = self.table_columns()
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(traces) if wls else []
@@ -1336,7 +1496,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ylab = ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
         if self.k_conc.isChecked() and not self.k_norm.isChecked():
             ylab = 'Concentration (µM)'
-        xlab = self.k_var.label(traces) if traces or not cols else 'Time (min)'
+        xlab = self.k_xlabel(traces) if traces or not cols else 'Time (min)'
         groups = list(dict.fromkeys(r[3] for r in timed))
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
         for name in groups:
@@ -1370,7 +1530,7 @@ class MainWindow(QtWidgets.QMainWindow):
             k += 1
         unit = xlab[xlab.find('(') + 1:xlab.find(')')] if '(' in xlab else ''
         self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked(),
-                                                    ax_res=ax_res if series else None)
+                                                    ax_res=ax_res if series else None, paper=self.paper())
         self._kin_unit = unit
         if canvas is None:
             self.k_results.setText(f"<span style='color:{theme.T['text']}'>"
@@ -1410,7 +1570,10 @@ class MainWindow(QtWidgets.QMainWindow):
                        'or choose another x above')
             ax.text(0.5, 0.5, msg, ha='center', va='center', transform=ax.transAxes, color=theme.T['muted'])
             ax.set_xticks([]); ax.set_yticks([])
-        c.style(); c.apply_view(); c.draw_idle()
+        c.style(); c.apply_view()
+        if self.paper() and (timed or cols):
+            paper_axes(c, invert=self.options().deriv == 2)
+        c.draw_idle()
         if canvas is None:
             self._fill_kin_table(*self.kinetics_table(rows, wls, cols))
         self.k_note.setStyleSheet(f"color: {theme.T['muted']};")
@@ -1508,7 +1671,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """(header, rows) of the kinetics table: the series from spectra, then the ticked columns of kinetics tables,
         each value under its own heading."""
         wls = wls if rows else []                           # no spectra: no empty absorbance columns
-        header = ['Series', 'File', 'Spectrum', 'Collected', self.k_var.label(self.all_traces())] + [
+        header = ['Series', 'File', 'Spectrum', 'Collected', self.k_xlabel(self.all_traces())] + [
             f'A {w:g} nm' for w in wls] + [
             self.column_name(c, cols) for c in cols]
         out = [[ser or '', t.file_name, t.name, '' if t.collected is None else f'{t.collected:%Y-%m-%d %H:%M:%S}', tm,
@@ -1731,7 +1894,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over')
+                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit')
 
     def _load_settings(self):
         s = theme.settings()
@@ -1859,6 +2022,11 @@ file; open it (or drop it on the window) to come back to the same state.<br><br>
 <b>Figure for publication</b> (Ctrl+Shift+S): one plot or several side by side with (a), (b), … at a journal's column
 width (ACS, RSC, Elsevier, Nature, Springer, slide), font size, line width; PNG / TIFF at 300-1200 dpi or SVG / PDF /
 EPS. <b>Report</b>: a PDF (summary, plots, tables) or an Excel workbook (files, spectra, peaks, kinetics, fits, map).
+<br><br><b>Paper-style plots</b> (View menu, and "Paper style" in
+the figure editor): open axes, ticks out, no grid, Arial in figures; a time series grey from light (early) to black
+(late) with its first spectrum orange and arrows at the bands that rise and fall; kinetics as grey markers (square,
+circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
+the same unit). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
 <br><br><b>Language</b>: View &gt; Language &gt; Português for the interface in Portuguese (plots, messages and this help
 stay in English).<br><br>
 Log file: {applog.LOG_FILE}"""

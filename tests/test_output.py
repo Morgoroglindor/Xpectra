@@ -99,3 +99,35 @@ def test_portuguese_and_back(app, dsw_file):
         i18n.set_language('en')
     assert i18n.tr('Bands of x', 'pt') == 'Bandas de x' and i18n.tr('anything else', 'pt') == 'anything else'
     w.close()
+
+
+def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
+    import figure_dialog
+    import spectra_viewer
+    # a time series: one band falls (450 nm), another rises (550 nm)
+    x = np.linspace(800.07, 199.95, 601)
+    paths = [dsw_file(f'hyd_t{m}min.DSW', [('s', x, 0.6 * np.exp(-m / 60) * np.exp(-((x - 450) / 25) ** 2)
+                                            + 0.5 * (1 - np.exp(-m / 60)) * np.exp(-((x - 550) / 25) ** 2) + 0.002,
+                                            '9/21/2026 10:00:00 AM')]) for m in range(0, 241, 30)]
+    w = spectra_viewer.MainWindow(paths)
+    w.paper_act.setChecked(True); w.redraw_now()
+    lines = [ln for ln in w.spec_plot.ax.lines if not ln.get_label().startswith('_')]
+    assert lines[0].get_color().lower() == spectra_viewer.PAPER_FIRST.lower()        # t0 orange, the last black
+    assert lines[-1].get_color() == '#000000'
+    assert sorted(w._trends) == [(pytest.approx(450, abs=3), 'down'), (pytest.approx(550, abs=3), 'up')]
+    assert not w.spec_plot.ax.spines['top'].get_visible() and not w.spec_plot.ax.spines['right'].get_visible()
+    w.k_wls.setText('450'); w.k_tunit.setCurrentIndex(w.k_tunit.findData('h'))
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit)
+    w.tabs.setCurrentIndex(1); w.redraw_now()
+    (label, r), = w._kin_fits
+    assert r.params['k'][0] == pytest.approx(1.0, rel=0.02)                          # 1/60 min⁻¹ = 1 h⁻¹
+    assert w.kin_plot.panels[-1].get_xlabel() == 'Time (h)'
+    fit_line = [ln for ln in w.kin_plot.ax.lines if ln.get_linestyle() == '-']
+    assert fit_line and fit_line[0].get_color() == spectra_viewer.PAPER_FIT
+    w.k_compound.setCurrentIndex(1); assert w.k_eps.value() == 58000
+    w.k_eps.setValue(27000); assert w.k_compound.currentText().startswith('HBt')
+    w.k_eps.setValue(12345); assert w.k_compound.currentIndex() == 0
+    fig = figure_dialog.render(w, ['spectra', 'kinetics'], 177.8, 70, columns=2, paper=True)
+    assert fig.get_axes()[0].xaxis.label.get_fontfamily()[0] == 'Arial'
+    assert w._paper_override is None
+    w.paper_act.setChecked(False); w.close()

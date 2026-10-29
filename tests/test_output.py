@@ -178,3 +178,13 @@ def test_text_and_axes_settings(app, dsw_file, tmp_path):
     w2 = spectra_viewer.MainWindow(); session.load(w2, path)
     assert w2.font_family.family() == 'Times New Roman' and w2.comma.isChecked()
     w.close(); w2.close()
+
+
+def test_fit_bar_number_of_pka(app):
+    from series_widgets import FitControls
+    f = FitControls()
+    assert f.model.findData('pka2') < 0 and f.model.findData('pka') >= 0       # one "pKa" entry
+    f.model.setCurrentIndex(f.model.findData('pka')); f.npka.setValue(3)
+    assert f.state()[1] == 'pka3' and f.settings()[1] == 'pka3' and f.share.findData('pKa1,pKa2,pKa3') > 0
+    f.set_state((True, 'pka2', '', '', '')); assert f.npka.value() == 2 and f.model_key() == 'pka2'
+    f.set_state((True, 'exp1', '', '', '')); assert f.npka.isHidden()

@@ -153,6 +153,8 @@ Using it
     spectra_viewer.py; open/closed remembered as panel/<title>). Lines & colours: COLOR_SCHEMES gradients, line width.
   Analysis tab (0.8.0, was Kinetics): settings in fold-up sections on the right; WavelengthTable (lambda + epsilon per
     row, saved in sessions and as options/k_wl_rows); its own Plot shape (k_aspect, k_custom_aspect).
+  pKa fits: one "pKa" model in the fit bar with a number of pKa 1-4 (fitting.PKA_MODELS: pka, pka2, pka3, pka4 -
+    the 3 and 4 as _pka_n, n + 1 form levels and n pKa, several starting spreads); whole-spectrum pKa up to 4.
   Text & axes: font (FontBox), sizes, frame, ticks, minor ticks, grid, decimal comma (CommaFormatter) - text_axes()
     after each Spectra / Kinetics draw; saved with the settings and sessions.
   Plot proportions (View menu): Automatic = Origin 0.81 (paper style 0.84); fill the area, or height / width 0.84 (paper), 0.75, 0.67, 0.56, 1, or typed

@@ -211,3 +211,15 @@ def test_quantum_yield_single_point_and_gradient():
     assert analysis.integrate(x, np.ones_like(x), 550, 650) == pytest.approx(100)
     with pytest.raises(ValueError):
         analysis.quantum_yield(1, 0, 1, 0.1, 0.5)
+
+
+def test_pka_with_three_and_four_steps():
+    pH = np.linspace(1, 13, 61)
+    y = fitting.MODELS['pka3'][2](pH, 0.1, 0.5, 0.9, 0.3, 3.0, 6.5, 10.0)
+    r = fitting.fit('pka3', pH, y + np.random.default_rng(1).normal(0, 0.002, len(pH)), x_unit='')
+    assert r.ok and [round(r.params[f'pKa{i}'][0], 1) for i in (1, 2, 3)] == [3.0, 6.5, 10.0]
+    y4 = fitting.MODELS['pka4'][2](pH, 0.1, 0.5, 0.9, 0.3, 0.7, 2.5, 5.0, 8.0, 11.0)
+    r4 = fitting.fit('pka4', pH, y4, x_unit='')
+    assert r4.ok and r4.r2 > 0.999
+    assert np.allclose(fitting._pka_n(1)(pH, 0.2, 0.8, 7.0), fitting._pka(pH, 0.2, 0.8, 7.0, 1.0))
+    assert fitting.pka_count('pka3') == 3 and fitting.pka_count('exp1') == 0

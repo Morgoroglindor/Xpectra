@@ -5,7 +5,7 @@ fitting.py - fitting a series (the value at a wavelength against time, pH, ...) 
     r.summary()                             # 'k = 0.0123 ± 0.0004 min⁻¹ · t½ = 56.4 min · R² = 0.998'
 
 Models (MODELS): first-order exponential (decay or rise, with or without an offset), two exponentials, second order,
-linear (zero order) and a titration curve (pKa) for pH series. Starting values come from the data, and the exponential
+linear (zero order) and titration curves with 1 to 4 pKa for pH series (PKA_MODELS). Starting values come from the data, and the exponential
 rates are searched over the range of x first, so a fit does not need hand-made guesses.
 """
 import math
@@ -47,6 +47,19 @@ def _pka2(x, low, mid, high, pKa1, pKa2):
     return (low + mid * a + high * b) / (1 + a + b)
 
 
+def _pka_n(n):
+    """A polyprotic acid with n pKa (H_nA ... A): the signal of each of the n + 1 forms (y0 ... yn) weighted by its
+    fraction; form j has 10^(j·x − pKa₁ − … − pKaⱼ) relative to the most protonated one."""
+    def f(x, *p):
+        levels, pkas = np.asarray(p[:n + 1], float), np.asarray(p[n + 1:], float)
+        x = np.asarray(x, float)
+        logs = np.array([j * x - pkas[:j].sum() for j in range(n + 1)])        # log10 of each form, relative
+        logs -= logs.max(axis=0)
+        w = 10.0 ** np.clip(logs, -300, 0)
+        return (levels[:, None] * w).sum(axis=0) / w.sum(axis=0)
+    return f
+
+
 # key: (label, formula, function, parameter names)
 MODELS = {
     'exp1': ('First order (exponential)', 'y = A·e^(−k·x) + C', _exp1, ('A', 'k', 'C')),
@@ -54,10 +67,20 @@ MODELS = {
     'exp2': ('Two exponentials', 'y = A₁·e^(−k₁·x) + A₂·e^(−k₂·x) + C', _exp2, ('A1', 'k1', 'A2', 'k2', 'C')),
     'second': ('Second order', 'y = A / (1 + k·x) + C', _second, ('A', 'k', 'C')),
     'linear': ('Linear (zero order)', 'y = a + b·x', _linear, ('a', 'b')),
-    'pka': ('Titration (pKa)', 'y = low + (high − low) / (1 + 10^(n·(pKa − x)))', _pka, ('low', 'high', 'pKa', 'n')),
-    'pka2': ('Titration, two pKa', 'y = (low + mid·10^(x−pKa₁) + high·10^(2x−pKa₁−pKa₂)) / (1 + 10^(x−pKa₁) + '
+    'pka': ('pKa', 'y = low + (high − low) / (1 + 10^(n·(pKa − x)))', _pka, ('low', 'high', 'pKa', 'n')),
+    'pka2': ('pKa (2)', 'y = (low + mid·10^(x−pKa₁) + high·10^(2x−pKa₁−pKa₂)) / (1 + 10^(x−pKa₁) + '
              '10^(2x−pKa₁−pKa₂))', _pka2, ('low', 'mid', 'high', 'pKa1', 'pKa2')),
+    'pka3': ('pKa (3)', 'y = Σⱼ yⱼ·10^(j·x − pKa₁ − … − pKaⱼ) / Σⱼ 10^(j·x − pKa₁ − … − pKaⱼ), j = 0 … 3', _pka_n(3),
+             ('y0', 'y1', 'y2', 'y3', 'pKa1', 'pKa2', 'pKa3')),
+    'pka4': ('pKa (4)', 'y = Σⱼ yⱼ·10^(j·x − pKa₁ − … − pKaⱼ) / Σⱼ 10^(j·x − pKa₁ − … − pKaⱼ), j = 0 … 4', _pka_n(4),
+             ('y0', 'y1', 'y2', 'y3', 'y4', 'pKa1', 'pKa2', 'pKa3', 'pKa4')),
 }
+PKA_MODELS = {1: 'pka', 2: 'pka2', 3: 'pka3', 4: 'pka4'}   # the number of pKa -> the model (the fit bar shows one "pKa")
+
+
+def pka_count(model):
+    """How many pKa a model has (0: not a titration model)."""
+    return next((n for n, m in PKA_MODELS.items() if m == model), 0)
 
 
 @dataclass
@@ -119,7 +142,8 @@ class FitResult:
 
 
 def _label(name):
-    return {'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂'}.get(name, name)
+    return {'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂', 'pKa3': 'pKa₃',
+            'pKa4': 'pKa₄', 'y0': 'y₀', 'y1': 'y₁', 'y2': 'y₂', 'y3': 'y₃', 'y4': 'y₄'}.get(name, name)
 
 
 def _num(v, e):
@@ -199,6 +223,23 @@ def _fit(model, f, x, y):
         if p[3] > p[4]:                                     # pKa1 the lower one
             p = p[[2, 1, 0, 4, 3]]; cov = cov[np.ix_([2, 1, 0, 4, 3], [2, 1, 0, 4, 3])]
         return p, cov
+    if model in ('pka3', 'pka4'):                           # the pKa spread over x in a few ways; the best fit wins
+        n = pka_count(model)
+        best = None
+        for a, b in ((1 / (n + 1), n / (n + 1)), (0.1, 0.9), (0.2, 0.8), (0.05, 0.6), (0.4, 0.95), (0.25, 0.65)):
+            pk = list(x[0] + np.linspace(a, b, n) * span)
+            edges = [x[0]] + [(pk[i] + pk[i + 1]) / 2 for i in range(n - 1)] + [x[-1]]
+            levels = [y0] + [float(np.interp(e, x, y)) for e in edges[1:-1]] + [y1]
+            try:
+                p, cov = curve_fit(f, x, y, p0=levels + pk, **kw)
+            except (RuntimeError, ValueError, FloatingPointError):
+                continue
+            sse = float(np.sum((y - f(x, *p)) ** 2))
+            if np.all(np.isfinite(p)) and (best is None or sse < best[0]):
+                best = (sse, p, cov)
+        if best is None:
+            raise RuntimeError('no start converged')
+        return best[1], best[2]
     rates = np.geomspace(0.1, 30, 12) / span                # rates whose 1/k spans the data range
     best = None
     for k in rates:

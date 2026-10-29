@@ -12,6 +12,7 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'number of pKa': 'número de pKa', 'all the pKa': 'todos os pKa',
     'Analysis': 'Análise', '&Analysis': '&Análise', 'Wavelengths': 'Comprimentos de onda', 'x axis': 'Eixo x',
     'y axis': 'Eixo y', 'Plot': 'Gráfico', 'Add': 'Adicionar', 'Remove': 'Remover', 'Add the λ cursor': 'Adicionar o cursor λ',
     'Add the λmax of the ticked spectra': 'Adicionar o λmax dos espectros marcados', 'Average over': 'Média em',

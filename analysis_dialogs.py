@@ -252,7 +252,7 @@ class PkaDialog(QtWidgets.QDialog):
         self.var_label, self.unit = var_label, unit
         v = QtWidgets.QVBoxLayout(self)
         bar = QtWidgets.QHBoxLayout()
-        self.n = QtWidgets.QSpinBox(); self.n.setRange(1, 3)
+        self.n = QtWidgets.QSpinBox(); self.n.setRange(1, 4)
         self.n.setToolTip('How many protonation steps: 1 pKa = 2 forms, 2 pKa = 3 forms, ...')
         p0, p1 = float(self.values.min()), float(self.values.max())
         g0, g1 = float(self.grid.min()), float(self.grid.max())
@@ -372,6 +372,6 @@ class PkaDialog(QtWidgets.QDialog):
 def _form(k, n):
     """The name of form k of an acid with n pKa: H₂A, HA⁻, A²⁻ ..."""
     h = n - k
-    sub = {0: '', 1: '', 2: '₂', 3: '₃'}[h]
-    charge = {0: '', 1: '⁻', 2: '²⁻', 3: '³⁻'}[k]
+    sub = {0: '', 1: '', 2: '₂', 3: '₃', 4: '₄'}[h]
+    charge = {0: '', 1: '⁻', 2: '²⁻', 3: '³⁻', 4: '⁴⁻'}[k]
     return (f'H{sub}' if h else '') + 'A' + charge

@@ -2510,6 +2510,9 @@ the figure editor): open axes, ticks out, no grid, Arial in figures; a time seri
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
 the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
 wavelengths with data (no masked cutoff region).
+<br><br><b>pKa</b> fit (Analysis and the Map's side plot): choose "pKa" and the number of pKa (1-4); with
+several, "shared" can hold all the pKa in common over the wavelengths. A pKa the data do not pin down is flagged.
+The Map's "pKa (whole spectrum)…" also takes 1-4.
 <br><br><b>Analysis tab</b> (was Kinetics): the settings on the right - Wavelengths (a list: type λ and Add, "Add the
 λ cursor", "Add the λmax of the ticked spectra", or "Use in analysis" under the spectra; type each one's ε for "As
 concentration"), x axis, y axis, Plot (its own Plot shape). Font and axes come from the Spectra tab's Text &amp; axes.

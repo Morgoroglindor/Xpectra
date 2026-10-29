@@ -111,8 +111,13 @@ class FitControls(QtWidgets.QWidget):
         self.on.setToolTip('Fit each series to the model and draw the fitted curve (dashed)')
         self.model = QtWidgets.QComboBox()
         for key, (label, formula, _f, _p) in fitting.MODELS.items():
+            if fitting.pka_count(key) > 1:                  # one "pKa" entry; how many is the box beside it
+                continue
             self.model.addItem(label, key)
             self.model.setItemData(self.model.count() - 1, formula, QtCore.Qt.ItemDataRole.ToolTipRole)
+        self.npka_label = QtWidgets.QLabel('number of pKa')
+        self.npka = QtWidgets.QSpinBox(); self.npka.setRange(1, len(fitting.PKA_MODELS)); self.npka.setValue(1)
+        self.npka.setToolTip('How many protonation steps the titration has: 1 pKa = 2 forms, 2 pKa = 3 forms, ...')
         self.lo = QtWidgets.QLineEdit(); self.hi = QtWidgets.QLineEdit()
         for w, tip in ((self.lo, 'Fit from this x (empty: from the first point)'),
                        (self.hi, 'Fit up to this x (empty: to the last point)')):
@@ -120,7 +125,7 @@ class FitControls(QtWidgets.QWidget):
         self.share = QtWidgets.QComboBox()
         self.share.setToolTip('Global fit: fit all the series at once with this parameter common to them - one rate for\n'
                               'every cell, one pKa for every wavelength. "each its own" fits every series alone.')
-        h.addWidget(self.on); h.addWidget(self.model)
+        h.addWidget(self.on); h.addWidget(self.model); h.addWidget(self.npka_label); h.addWidget(self.npka)
         h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
         h.addWidget(QtWidgets.QLabel('shared')); h.addWidget(self.share)
         self.group = groups()[1]
@@ -128,17 +133,19 @@ class FitControls(QtWidgets.QWidget):
         self._fill_share()
         self.on.toggled.connect(self._changed)
         self.model.currentIndexChanged.connect(self._model_changed)
+        self.npka.valueChanged.connect(self._model_changed)
         self.share.currentIndexChanged.connect(self._changed)
         self.lo.editingFinished.connect(self._changed); self.hi.editingFinished.connect(self._changed)
         self._formula()
 
     def _fill_share(self, keep=''):
         """'each its own', the model's parameters one by one, and the usual pairs (pKa and n; k and C)."""
-        names = fitting.MODELS[self.model.currentData()][3]
+        names = fitting.MODELS[self.model_key()][3]
         opts = [('', 'each its own')] + [(p, p) for p in names]
-        for pair in (('pKa', 'n'), ('k', 'C'), ('pKa1', 'pKa2')):
+        pkas = tuple(p for p in names if p.startswith('pKa') and p != 'pKa')
+        for pair in (('pKa', 'n'), ('k', 'C')) + ((pkas,) if len(pkas) > 1 else ()):
             if all(p in names for p in pair):
-                opts.append((','.join(pair), ' and '.join(pair)))
+                opts.append((','.join(pair), 'all the pKa' if pair == pkas else ' and '.join(pair)))
         self.share.blockSignals(True)
         self.share.clear()
         for key, text in opts:
@@ -151,27 +158,37 @@ class FitControls(QtWidgets.QWidget):
         self._fill_share()
         self._changed()
 
+    def model_key(self):
+        """The model fitted: the combo's, with the number of pKa for a titration ('pka', 'pka2', ...)."""
+        key = self.model.currentData()
+        return fitting.PKA_MODELS[self.npka.value()] if key == 'pka' else key
+
     def _formula(self):
-        self.model.setToolTip(fitting.MODELS[self.model.currentData()][1])
+        self.model.setToolTip(fitting.MODELS[self.model_key()][1])
+        on = self.model.currentData() == 'pka'
+        self.npka.setVisible(on); self.npka_label.setVisible(on)
 
     def _changed(self, *_):
         self._formula()
         self.group.push(self)
 
     def state(self):
-        return (self.on.isChecked(), self.model.currentData(), self.lo.text(), self.hi.text(),
+        return (self.on.isChecked(), self.model_key(), self.lo.text(), self.hi.text(),
                 self.share.currentData() or '')
 
     def set_state(self, state):
         on, model, lo, hi = state[:4]
         share = state[4] if len(state) > 4 else ''
-        for w in (self.on, self.model, self.lo, self.hi):
+        for w in (self.on, self.model, self.lo, self.hi, self.npka):
             w.blockSignals(True)
         self.on.setChecked(bool(on))
+        n = fitting.pka_count(model)
+        if n:
+            self.npka.setValue(n); model = 'pka'
         i = self.model.findData(model)
         self.model.setCurrentIndex(i if i >= 0 else 0)
         self.lo.setText(lo); self.hi.setText(hi)
-        for w in (self.on, self.model, self.lo, self.hi):
+        for w in (self.on, self.model, self.lo, self.hi, self.npka):
             w.blockSignals(False)
         self._fill_share(share)
         self._formula()

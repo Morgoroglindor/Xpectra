@@ -110,7 +110,7 @@ class QuantumYieldDialog(QtWidgets.QDialog):
             return
         phi, solvent, n = d
         self.phi_ref.setValue(phi)
-        i = self.solv_ref.findText(solvent)
+        i = next((k for k, (name, _n) in enumerate(analysis.SOLVENTS) if name == solvent), -1)
         if i >= 0:
             self.solv_ref.setCurrentIndex(i)
         self.n_ref.setValue(n)
@@ -118,7 +118,10 @@ class QuantumYieldDialog(QtWidgets.QDialog):
     def add_row(self, trace=None, role=SAMPLE):
         r = self.table.rowCount()
         self.table.insertRow(r)
-        rc = QtWidgets.QComboBox(); rc.addItems([SAMPLE, STANDARD]); rc.setCurrentText(role)
+        rc = QtWidgets.QComboBox()
+        for k in (SAMPLE, STANDARD):                     # by data: the text may be translated
+            rc.addItem(k, k)
+        rc.setCurrentIndex(rc.findData(role))
         sc = QtWidgets.QComboBox()
         for t in self.fluor:
             sc.addItem(t.label, t)
@@ -151,7 +154,7 @@ class QuantumYieldDialog(QtWidgets.QDialog):
     def _rows(self):
         out = []
         for r in range(self.table.rowCount()):
-            role = self.table.cellWidget(r, 0).currentText()
+            role = self.table.cellWidget(r, 0).currentData()
             t = self.table.cellWidget(r, 1).currentData()
             out.append((r, role, t, self.table.cellWidget(r, 3).currentData(), self.table.cellWidget(r, 4)))
         return out

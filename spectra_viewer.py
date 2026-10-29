@@ -18,6 +18,7 @@ from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
+import i18n
 import cary_reader
 import fitting
 import series_widgets
@@ -31,7 +32,7 @@ from version import __version__
 
 APP_NAME = 'Spectra viewer'
 FILTER = ('Cary UV-vis and fluorescence files, CSV tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
-          '*.fdsw *.FDSW *.csv *.CSV);;All files (*)')
+          '*.fdsw *.FDSW *.csv *.CSV);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
@@ -97,6 +98,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if paths:
             self.open_paths(paths)
         self.redraw()
+        if i18n.language() != 'en':
+            i18n.apply(self)
 
     # ------------------------------------------------------------------------------------------ actions, menu, toolbar
     def _actions(self):
@@ -147,6 +150,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.recent_menu = m.addMenu('Open &recent')
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
+        a = m.addAction('Open a &session…'); a.triggered.connect(self.open_session)
+        a = m.addAction('&Save the session…'); a.triggered.connect(self.save_session)
+        m.addSeparator()
         a = m.addAction('&Close the selected file'); a.setShortcut('Ctrl+W'); a.triggered.connect(self.close_selected)
         a = m.addAction('Close &all'); a.triggered.connect(self.close_all)
         m.addSeparator()
@@ -158,6 +164,8 @@ class MainWindow(QtWidgets.QMainWindow):
         a = m.addAction('Export the fit &results…'); a.triggered.connect(self.export_fits)
         m.addAction(A['figure'])
         a = m.addAction("Save the Map's &series plot…"); a.triggered.connect(self.save_series_figure)
+        a = m.addAction('Figure for &publication…'); a.setShortcut('Ctrl+Shift+S'); a.triggered.connect(self.open_figure_editor)
+        a = m.addAction('&Report (PDF or Excel)…'); a.triggered.connect(self.save_report)
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')
@@ -169,6 +177,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.theme_menu = theme.add_menu(self, vm)
         vm.addAction(A['theme'])
         vm.addAction(A['kinetics']); vm.addAction(A['map'])
+        vm.addSeparator()
+        i18n.add_menu(self, vm)
         am = self.menuBar().addMenu('&Analysis')
         a = am.addAction('&Bands of the selected spectrum…'); a.triggered.connect(lambda: self.open_bands())
         a = am.addAction('&Components (SVD) of the map…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_svd))
@@ -542,6 +552,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_paths(self, paths):
         """Open files and folders (a folder: its .DSW files, or its .csv exports when it has no .DSW)."""
         todo, errors = [], []
+        sessions = [p for p in paths if p.lower().endswith('.spvs')]
+        if sessions:                                        # a session replaces what is open
+            self.open_session(sessions[-1])
+            paths = [p for p in paths if p not in sessions]
+            if not paths:
+                return
         for p in paths:
             if os.path.isdir(p):
                 todo += folder_files(p)
@@ -686,7 +702,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.redraw(); self._show_details()
 
     def close_all(self):
+        self.ref_trace = None
         self.files.clear(); self.tree.clear(); self.redraw(); self._show_details()
+
+    def save_session(self):
+        if not self.files:
+            self.statusBar().showMessage('Nothing open to save', 5000); return
+        path = self._ask_save('Save the session', self._default_name('session.spvs'), 'Spectra viewer session (*.spvs)')
+        if path:
+            import session
+            session.save(self, path)
+            add_recent(path)
+            self.statusBar().showMessage(f'Saved the session to {path}', 8000)
+
+    def open_session(self, path=None):
+        if not path:
+            start = theme.settings().value('last_dir', '')
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open a session', start, 'Spectra viewer session (*.spvs)')
+        if not path:
+            return
+        import session
+        try:
+            missing = session.load(self, path)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            QtWidgets.QMessageBox.warning(self, 'Open a session', f'Could not open {path}:\n{e}')
+            return
+        add_recent(path)
+        if missing:
+            QtWidgets.QMessageBox.warning(self, 'Open a session', 'These files were not found (moved, or on a drive '
+                                          'that is not plugged in):\n\n' + '\n'.join(missing))
+        else:
+            self.statusBar().showMessage(f'Opened the session {os.path.basename(path)}', 6000)
 
     def _file_item(self, item):
         while item is not None and item.parent() is not None:
@@ -1260,7 +1306,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
                 tb.setItem(r, col, item)
         hdr = f'Value at cursor ({self.cursor_wl:.1f} nm)' if self.cursor_wl is not None else 'Value at cursor'
-        tb.setHorizontalHeaderItem(4, QtWidgets.QTableWidgetItem(hdr))
+        tb.setHorizontalHeaderItem(4, QtWidgets.QTableWidgetItem(i18n.tr(hdr)))
 
     def k_interval(self):
         """(from, to) of the Kinetics x interval; None where empty."""
@@ -1374,7 +1420,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if cols:
             note += ('   ' if note else '') + (f'{len(cols)} table column{"s" * (len(cols) > 1)} from CSV; '
                                                'wavelength columns on the right-hand nm axis.')
-        self.k_note.setText(note + (f'   {missing} spectra have no value for x and are left out of the plot.'
+        self.k_note.setText(i18n.tr(note) + (f'   {missing} spectra have no value for x and are left out of the plot.'
                                     if missing else ''))
 
     def fit_table(self, fits, unit):
@@ -1403,7 +1449,7 @@ class MainWindow(QtWidgets.QMainWindow):
         header, rows = self.fit_table(fits, unit)
         tb = self.k_fit_table
         with _filling(tb):
-            tb.setColumnCount(max(len(header), 1)); tb.setHorizontalHeaderLabels(header or ['(tick Fit above)'])
+            tb.setColumnCount(max(len(header), 1)); tb.setHorizontalHeaderLabels([i18n.tr(h) for h in header] or ['(tick Fit above)'])
             tb.setRowCount(len(rows))
             for r, cells in enumerate(rows):
                 for col, v in enumerate(cells):
@@ -1477,7 +1523,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tb = self.kin_table
         with _filling(tb):
             tb.setColumnCount(len(header))
-            tb.setHorizontalHeaderLabels(header)
+            tb.setHorizontalHeaderLabels([i18n.tr(h) for h in header])
             tb.setRowCount(len(rows))
             for r, cells in enumerate(rows):
                 for col, v in enumerate(cells):
@@ -1545,18 +1591,23 @@ class MainWindow(QtWidgets.QMainWindow):
         out += [('Map tab', lab, r) for lab, r in self.map_tab.side.fit_results]
         return out
 
+    def fits_table(self):
+        """(header, rows) of the fits on show: one row per parameter."""
+        rows = []
+        for where, lab, r in self.current_fits():
+            if not r.ok:
+                continue
+            for name, (v, e) in list(r.params.items()) + list(r.derived().items()):
+                rows.append([where, lab, fitting.MODELS[r.model][0], fitting.MODELS[r.model][1], name, v, e, r.r2, r.n])
+        return ['Plot', 'Series', 'Model', 'Formula', 'Parameter', 'Value', 'Error', 'R2', 'Points'], rows
+
     def export_fits(self):
         fits = [f for f in self.current_fits() if f[2].ok]
         if not fits:
             self.statusBar().showMessage('No fit results: tick Fit above a series plot first', 6000); return
         path = self._ask_save('Export the fit results', self._default_name('fits.csv'), 'CSV (*.csv)')
         if path:
-            rows = []
-            for where, lab, r in fits:
-                for name, (v, e) in list(r.params.items()) + list(r.derived().items()):
-                    rows.append([where, lab, fitting.MODELS[r.model][0], fitting.MODELS[r.model][1], name, v, e, r.r2, r.n])
-            spectra.write_table_csv(path, ['Plot', 'Series', 'Model', 'Formula', 'Parameter', 'Value', 'Error', 'R2',
-                                           'Points'], rows)
+            spectra.write_table_csv(path, *self.fits_table())
             self.statusBar().showMessage(f'Saved {len(fits)} fits to {path}', 8000)
 
     def export_spectra(self):
@@ -1568,18 +1619,46 @@ class MainWindow(QtWidgets.QMainWindow):
             spectra.write_spectra_csv(path, tr, self.options(), self._subtractor(tr, self.options()))
             self.statusBar().showMessage(f'Saved {len(tr)} spectra to {path}', 8000)
 
-    def export_peaks(self):
+    def peaks_table(self):
+        """(header, rows) of the peak table of the ticked spectra."""
         rows = self.draw_spectra(self.all_traces()) if self.tabs.currentIndex() != 0 else getattr(self, '_peak_rows', [])
-        if not rows:
+        cur = f'Value at {self.cursor_wl:.1f} nm' if self.cursor_wl is not None else 'Value at cursor'
+        out = [[t.file_name, t.name, t.describe, t.y_label, lwl, la, at, '; '.join(f'{w:.1f}' for w, _a in sorted(pk))]
+               for t, (lwl, la), at, pk in rows]
+        return ['File', 'Spectrum', 'Type', 'Unit', 'lambda max (nm)', 'Value at lambda max', cur, 'Peaks (nm)'], out
+
+    def export_peaks(self):
+        header, out = self.peaks_table()
+        if not out:
             self.statusBar().showMessage('Nothing to export: tick some spectra', 5000); return
         path = self._ask_save('Export the peaks table', self._default_name('peaks.csv'), 'CSV (*.csv)')
         if path:
-            cur = f'Value at {self.cursor_wl:.1f} nm' if self.cursor_wl is not None else 'Value at cursor'
-            out = [(t.file_name, t.name, t.describe, t.y_label, lwl, la, at, '; '.join(f'{w:.1f}' for w, _a in sorted(pk)))
-                   for t, (lwl, la), at, pk in rows]
-            spectra.write_table_csv(path, ['File', 'Spectrum', 'Type', 'Unit', 'lambda max (nm)', 'Value at lambda max',
-                                           cur, 'Peaks (nm)'], out)
+            spectra.write_table_csv(path, header, out)
             self.statusBar().showMessage(f'Saved the peaks table to {path}', 8000)
+
+    def open_figure_editor(self):
+        if not self.all_traces() and not self.table_columns():
+            self.statusBar().showMessage('Tick some spectra first', 5000); return
+        from figure_dialog import FigureDialog
+        dlg = FigureDialog(self)
+        theme.register_window(dlg)
+        dlg.exec()
+
+    def save_report(self):
+        if not self.files:
+            self.statusBar().showMessage('Open some files first', 5000); return
+        path = self._ask_save('Save a report', self._default_name('report.pdf'), 'PDF report (*.pdf);;Excel workbook (*.xlsx)')
+        if not path:
+            return
+        import report
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            report.write(self, path)
+        except (OSError, ValueError) as e:
+            QtWidgets.QMessageBox.warning(self, 'Report', f'Could not write {path}:\n{e}'); return
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f'Saved the report to {path}', 8000)
 
     def export_kinetics(self):
         wls = self.kinetics_wavelengths()
@@ -1755,6 +1834,33 @@ full, robust (1–99 %), or symmetric around 0 for derivatives.<br><br>
 <b>Export</b>: Ctrl+E saves what the open tab shows as CSV (spectra, kinetics table, or the map); File menu: the
 peaks table, the kinetics table, the map, the fit results. Ctrl+S saves the plot of the open tab, File &gt; Save the
 Map's series plot the one beside the map (PNG 300 dpi, SVG, PDF; always in the light theme).<br><br>
+<b>Baseline</b> (Spectra tab): subtract the value at λ₁, the mean over λ₁–λ₂, or the straight line from λ₁ to λ₂ (a
+sloping offset from scattering or lamp drift). <b>Subtract</b>: difference spectra - each minus the first of its series,
+or minus a reference (right-click a spectrum &gt; Use as reference). <b>Isosbestic</b>: crosses where nearly all the
+spectra of a series cross the first one; the status bar gives each with how many cross and their spread (a wide
+spread: not a clean two-form change). <b>Bands…</b>: a spectrum as a sum of Gaussian / Lorentzian bands, fitted in
+energy (cm⁻¹) by default, with residuals and a table (centre, FWHM, area, share).<br><br>
+<b>Kinetics</b> extras: "As concentration" plots c = A / (ε·l) in µM; the fit's "shared" fits every series at once with
+that parameter in common (one k for all the cells, one pKa for all the wavelengths); residuals under the fit; the
+"Fit results" tab lists every series. <b>Arrhenius / Eyring…</b>: type the temperature of each fitted series - Ea, A,
+ΔH‡, ΔS‡, ΔG‡.<br><br>
+<b>Map</b> extras: "minus first" (difference map), contours, logarithmic colours; <b>Components (SVD)…</b> - how many
+species (the components explaining 99.9 % of the variance), their spectra and profiles; <b>pKa (whole spectrum)…</b> -
+with the map up the pH, every spectrum as a mix of the forms (1-3 pKa) over all wavelengths at once: the forms' spectra,
+the distribution, the fit at two wavelengths and each spectrum's residual (it warns when a pKa is outside the range,
+doubled, or barely improves the fit). <b>EEM</b> (Analysis menu): the emission spectra of one sample at two
+excitations or more as a map up the excitation wavelength.<br><br>
+<b>Quantum yield</b> (Analysis menu): one row per solution - sample or standard, its emission, its absorbance at Ex
+(typed or read from an open UV-vis spectrum). One of each: single point; several: the gradient method with its error.
+Standards (quinine sulfate, fluorescein, rhodamines, …) and solvents' refractive indices are offered; check the Φ
+against the value your lab uses.<br><br>
+<b>Sessions</b> (File menu): save the files, ticks, colours, options, wavelengths, fits, reference and map as a .spvs
+file; open it (or drop it on the window) to come back to the same state.<br><br>
+<b>Figure for publication</b> (Ctrl+Shift+S): one plot or several side by side with (a), (b), … at a journal's column
+width (ACS, RSC, Elsevier, Nature, Springer, slide), font size, line width; PNG / TIFF at 300-1200 dpi or SVG / PDF /
+EPS. <b>Report</b>: a PDF (summary, plots, tables) or an Excel workbook (files, spectra, peaks, kinetics, fits, map).
+<br><br><b>Language</b>: View &gt; Language &gt; Português for the interface in Portuguese (plots, messages and this help
+stay in English).<br><br>
 Log file: {applog.LOG_FILE}"""
 
 

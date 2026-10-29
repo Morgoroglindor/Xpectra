@@ -1,0 +1,101 @@
+"""Session save / restore, the publication figure, the report and the Portuguese interface."""
+import numpy as np
+import pytest
+
+from conftest import spectrum
+
+
+@pytest.fixture(scope='module')
+def app():
+    from PyQt6 import QtWidgets
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def _window(dsw_file):
+    import spectra_viewer
+    paths = [dsw_file(f'run_t{m}min.DSW', [('s', *spectrum(height=0.9 * np.exp(-0.01 * m) + 0.05), '9/21/2026 10:00:00 AM')])
+             for m in range(0, 200, 20)]
+    w = spectra_viewer.MainWindow(paths)
+    w.k_wls.setText('450')
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit)
+    w.tabs.setCurrentIndex(2); w.redraw_now()
+    w.tabs.setCurrentIndex(1); w.redraw_now()
+    return w
+
+
+def test_session_round_trip(app, dsw_file, tmp_path):
+    import session
+    import spectra_viewer
+    w = _window(dsw_file)
+    leaves = list(w._leaves())
+    leaves[3].setCheckState(0, spectra_viewer.QtCore.Qt.CheckState.Unchecked)
+    t0 = leaves[0].data(0, spectra_viewer.ROLE_TRACE)
+    w.colors[id(t0)] = '#123456'
+    w.sm_method.setCurrentIndex(1); w.set_cursor(452.0); w.map_tab.contours.setChecked(True)
+    w.set_reference(leaves[5].data(0, spectra_viewer.ROLE_TRACE))
+    path = str(tmp_path / 'a.spvs')
+    session.save(w, path)
+    w2 = spectra_viewer.MainWindow()
+    assert session.load(w2, path) == []
+    assert len(w2.all_traces()) == len(w.all_traces()) == 9
+    t2 = next(w2._leaves()).data(0, spectra_viewer.ROLE_TRACE)
+    assert w2.colors[id(t2)] == '#123456' and w2.sm_method.currentIndex() == 1 and w2.cursor_wl == 452.0
+    assert w2.k_wls.text() == '450' and w2.tabs.currentIndex() == 1 and w2.map_tab.contours.isChecked()
+    assert w2.ref_trace.path == leaves[5].data(0, spectra_viewer.ROLE_TRACE).path
+    assert [lab for where, lab, _r in w2.current_fits() if where == 'Kinetics'] == ['450 nm']
+    w2.open_paths([path])                                   # a session dropped on the window replaces what is open
+    assert len(w2.files) == 10
+    w.close(); w2.close()
+
+
+def test_publication_figure_and_report(app, dsw_file, tmp_path):
+    import figure_dialog
+    import openpyxl
+    import report
+    w = _window(dsw_file)
+    fig = figure_dialog.render(w, ['spectra', 'kinetics', 'map'], 177.8, 120, columns=2, font=7, letters='(a)')
+    assert fig.get_size_inches() == pytest.approx((7.0, 120 / 25.4))
+    labels = [sf._suptitle.get_text() for sf in fig.subfigs if sf._suptitle is not None]
+    assert labels == ['(a)', '(b)', '(c)']
+    sizes = {t.get_size() for ax in fig.get_axes() for t in ax.get_xticklabels()}
+    assert sizes == {6.0}
+    for ext in ('png', 'svg', 'tif', 'pdf'):
+        figure_dialog.save(fig, str(tmp_path / f'f.{ext}'), 150)
+        assert (tmp_path / f'f.{ext}').stat().st_size > 1000
+    d = figure_dialog.FigureDialog(w)
+    d.preset.setCurrentIndex(d.preset.findData('RSC · double column'))
+    assert d.width.value() == 171
+    d.update_preview(); assert d.preview.pixmap() is not None and not d.preview.pixmap().isNull()
+    d.close()
+    report.write(w, str(tmp_path / 'r.pdf'))
+    assert (tmp_path / 'r.pdf').read_bytes()[:4] == b'%PDF'
+    report.write(w, str(tmp_path / 'r.xlsx'))
+    wb = openpyxl.load_workbook(tmp_path / 'r.xlsx')
+    assert {'Files', 'Spectra', 'Peaks', 'Kinetics', 'Fit results', 'Map', 'About'} <= set(wb.sheetnames)
+    assert wb['Spectra'].max_column == 11 and wb['Map'].max_row == 11
+    w.close()
+
+
+def test_portuguese_and_back(app, dsw_file):
+    import i18n
+    import spectra_viewer
+    from qy_dialog import QuantumYieldDialog, STANDARD
+    w = _window(dsw_file)
+    i18n.set_language('pt')
+    try:
+        assert w.tabs.tabText(0) == 'Espectros' and w.menuBar().actions()[0].text() == '&Arquivo'
+        assert w.mode.itemText(2) == 'Empilhar'
+        assert w.mode.currentIndex() == 0                     # translating the lists does not change them
+        w.redraw_now()
+        assert w.kin_table.horizontalHeaderItem(0).text() == 'Série'
+        fl = [t for t in w.all_traces()]
+        d = QuantumYieldDialog(fl, [], w.options(), rows=fl[:2])
+        spectra_viewer.theme.register_window(d)                # as the program opens it
+        assert d.table.cellWidget(1, 0).currentText() == 'Padrão' and d.table.cellWidget(1, 0).currentData() == STANDARD
+        d.close()
+        i18n.set_language('en')
+        assert w.tabs.tabText(0) == 'Spectra' and w.mode.itemText(2) == 'Stack'
+    finally:
+        i18n.set_language('en')
+    assert i18n.tr('Bands of x', 'pt') == 'Bandas de x' and i18n.tr('anything else', 'pt') == 'anything else'
+    w.close()

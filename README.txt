@@ -125,6 +125,26 @@ Using it
     or the map: a row per series value, a column per wavelength); File menu: peaks table, kinetics table, map, fit
     results. Ctrl+S = figure of the open tab; File > Save the Map's series plot = the plot beside the map
     (PNG 300 dpi / SVG / PDF, light theme).
+  Baseline (Spectra tab): the value at lambda1, the mean over lambda1-lambda2, or the line lambda1 -> lambda2 subtracted.
+  Subtract: difference spectra (minus the first of each series, or minus a reference: right-click > Use as reference).
+  Isosbestic: the points where (75 % or more of) the spectra of a series cross the first within +-6 nm, away from the
+    scan ends and from flat baseline; the status bar gives the spread there (large = not a clean A -> B).
+  Bands...: Gaussian / Lorentzian bands, in energy by default (absorption bands are symmetric in cm-1).
+  Kinetics: concentration (c = A / (eps l), in uM), global fits with shared parameters, residuals, a fit results table,
+    Arrhenius / Eyring from the fitted k of series at several temperatures (T typed, or read from names like 40C).
+  Map: minus first, contours, logarithmic colours; Components (SVD) (species = components to 99.9 % of the variance);
+    pKa (whole spectrum): variable projection - for each set of pKa the forms' spectra by linear least squares, the
+    pKa by non-linear least squares over every wavelength. HaloBeet titration (Dados Alexandre, pH 2-11, 350-700 nm):
+    pKa = 3.28 +- 0.01 (R2 0.994); a second pKa barely improves it.
+  EEM (Analysis menu): one sample's emission at several Ex as a map up Ex.
+  Quantum yield (Analysis menu): relative method, single point or gradient (lines through the origin), n2 correction,
+    optional 1 - 10^-A. Standards: Brouwer, Pure Appl. Chem. 83, 2213 (2011) - editable.
+  Sessions: File > Save the session / Open a session (.spvs, JSON: file paths absolute and relative to the session).
+  Figure for publication (Ctrl+Shift+S): matplotlib sub-figures, one per tab, drawn again in the light theme at the
+    journal width; font / line width / grid / panel letters; PNG, TIFF (LZW), SVG, PDF, EPS.
+  Report: PDF (summary, plots, tables over pages) or Excel (openpyxl: Files, Spectra, Peaks, Kinetics, Fit results,
+    Map, About).
+  Language: View > Language > Portugues (i18n.py: a dictionary over the widgets; plots and messages stay English).
 
 Settings (theme, window position, recent files, the display options) are kept in the registry
 (HKCU\Software\SpectraViewer; "UV viewer" kept its own under UVViewer); SPV_SETTINGS_FILE=file.ini moves them to a file

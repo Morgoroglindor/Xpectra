@@ -350,6 +350,10 @@ def register_window(window):
     import weakref
     _windows.append(weakref.ref(window))
     window.setStyleSheet(stylesheet())
+    from PyQt6 import QtWidgets
+    if str(settings().value('language', 'en')) != 'en' and not isinstance(window, QtWidgets.QMainWindow):
+        import i18n                                         # dialogs in the chosen language (the main window does
+        i18n.apply(window)                                  # it itself, once it is built)
 
 
 def _restyle_windows():

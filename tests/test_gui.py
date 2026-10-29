@@ -257,7 +257,7 @@ def test_eem_pka_and_quantum_yield_windows(app, dsw_file, tmp_path):
     fl = [t for t in w.all_traces(ticked_only=False) if t.kind == 'fluorescence']
     uv = [t for t in w.all_traces(ticked_only=False) if t.kind != 'fluorescence']
     d = QuantumYieldDialog(fl, uv, w.options(), rows=fl[1:3])
-    assert d.table.cellWidget(1, 0).currentText() == STANDARD
+    assert d.table.cellWidget(1, 0).currentData() == STANDARD
     d.table.cellWidget(0, 3).setCurrentIndex(1)                         # A read from the UV-vis spectrum at Ex 445
     assert d.table.cellWidget(0, 4).value() == pytest.approx(0.052, abs=0.002)
     assert d.result.text().startswith('Φ = ')

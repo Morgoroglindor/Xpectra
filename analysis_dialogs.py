@@ -14,6 +14,7 @@ import numpy as np
 from PyQt6 import QtCore, QtWidgets
 
 import analysis
+import i18n
 import theme
 from plotcanvas import PlotCanvas
 
@@ -44,7 +45,7 @@ def _style(f, axes):
 def _fill(tb, header, rows):
     tb.clear()
     tb.setColumnCount(len(header)); tb.setRowCount(len(rows))
-    tb.setHorizontalHeaderLabels(header); tb.verticalHeader().setVisible(False)
+    tb.setHorizontalHeaderLabels([i18n.tr(h) for h in header]); tb.verticalHeader().setVisible(False)
     tb.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
     for r, row in enumerate(rows):
         for c, v in enumerate(row):

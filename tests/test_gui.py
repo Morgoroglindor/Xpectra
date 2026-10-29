@@ -90,17 +90,21 @@ def test_main_block_is_last():
     assert isinstance(last, ast.If) and ast.unparse(last.test) == "__name__ == '__main__'"
 
 
-def test_side_plot_map_and_fits(app, dsw_file, tmp_path, monkeypatch):
+def test_kinetics_fit_map_and_exports(app, dsw_file, tmp_path, monkeypatch):
     import spectra_viewer
     paths = [dsw_file(f'run_t{m}min.DSW', [('s', *spectrum(height=0.9 * np.exp(-0.01 * m) + 0.05), '9/21/2026 10:00:00 AM')])
              for m in range(0, 200, 20)]
     w = spectra_viewer.MainWindow(paths)
+    assert not hasattr(w, 'side')                                          # no kinetics analysis on the Spectra tab
     w.k_fit.set_state((True, 'exp1', '', '')); w.k_fit.group.push(w.k_fit)
-    assert w.side.fit.state()[0] and w.map_tab.side.fit.state()[0]        # one fit setting for all the plots
+    assert w.map_tab.side.fit.state()[0]                                   # one fit setting for Kinetics and Map
     w.set_cursor(450.0); w.redraw_now()
-    (label, r), = w.side.fit_results
+    w._cursor_to_kinetics(); w.redraw_now()                                # "Use in kinetics": the Kinetics tab
+    assert w.tabs.currentIndex() == 1 and w.k_wls.text() == '450'
+    (label, r), = w._kin_fits
     assert r.params['k'][0] == pytest.approx(0.01, rel=0.02)
-    assert 'k = 0.0100' in w.side.results.text()
+    assert 'k = 0.0100' in w.k_results.text()
+    w.tabs.setCurrentIndex(0)
     w.deriv.setCurrentIndex(2); w.redraw_now()                             # 2nd derivative: bands are minima
     assert w.peak_table.item(0, 5).text() == '450'
     w.deriv.setCurrentIndex(0)

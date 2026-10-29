@@ -26,7 +26,7 @@ import theme
 from map_tab import MapTab
 from plotcanvas import PlotCanvas
 from rangeslider import AxisRange
-from series_widgets import FitControls, SeriesPlot, VariablePicker
+from series_widgets import FitControls, VariablePicker
 from version import __version__
 
 APP_NAME = 'Spectra viewer'
@@ -157,7 +157,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = m.addAction('Export the &map…'); a.triggered.connect(self.export_map)
         a = m.addAction('Export the fit &results…'); a.triggered.connect(self.export_fits)
         m.addAction(A['figure'])
-        a = m.addAction('Save the &series plot…'); a.triggered.connect(self.save_series_figure)
+        a = m.addAction("Save the Map's &series plot…"); a.triggered.connect(self.save_series_figure)
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')
@@ -343,7 +343,6 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(bar)
 
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
-        hs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); hs.setChildrenCollapsible(False)
         self.spec_plot = PlotCanvas()
         self.spec_plot.on_click = self.set_cursor
         self.spec_plot.on_hover = self._hover
@@ -373,13 +372,7 @@ class MainWindow(QtWidgets.QMainWindow):
         b.clicked.connect(self.reset_zoom)
         yrow.addWidget(b)
         pl.addLayout(yrow)
-        hs.addWidget(pw)
-        self.side = SeriesPlot('At the λ cursor')           # the value at the cursor against time, pH, ...
-        self.side.plot.on_hover = lambda x, y: self.st_mouse.setText('' if x is None else f'{x:.4g}   {y:.4g}')
-        self.side.plot.on_reset = self.redraw
-        hs.addWidget(self.side)
-        hs.setSizes([700, 380])
-        vs.addWidget(hs)
+        vs.addWidget(pw)                                    # (the kinetics analysis is in the Kinetics tab only)
         tw = QtWidgets.QWidget(); tl = QtWidgets.QVBoxLayout(tw); tl.setContentsMargins(0, 0, 0, 0)
         crow = QtWidgets.QHBoxLayout()
         crow.addWidget(QtWidgets.QLabel('λ cursor'))
@@ -390,7 +383,7 @@ class MainWindow(QtWidgets.QMainWindow):
         crow.addWidget(self.cursor_spin)
         self.cursor_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         self.cursor_slider.setMinimumWidth(220)
-        self.cursor_slider.setToolTip('Move the λ cursor (0.5 nm steps); the table and the series plot follow')
+        self.cursor_slider.setToolTip('Move the λ cursor (0.5 nm steps); the table follows')
         self.cursor_slider.setTracking(False)               # redraw on release; the value shows while dragging
         self.cursor_slider.valueChanged.connect(lambda v: self.set_cursor(v / 2))
         self.cursor_slider.sliderMoved.connect(self._cursor_dragged)
@@ -400,13 +393,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_win.setToolTip('0 = the value at the cursor (interpolated); otherwise the mean over this width')
         self.cursor_win.valueChanged.connect(lambda *_: self.redraw())
         crow.addWidget(self.cursor_win)
-        self.side_on = QtWidgets.QCheckBox('Series plot'); self.side_on.setChecked(True)
-        self.side_on.setToolTip('Beside the spectra: the value at the λ cursor against time, pH, ... over the ticked\n'
-                                'spectra (click the spectra to choose the wavelength), with a fit if you want one')
-        self.side_on.toggled.connect(lambda on: (self.side.setVisible(on), self.redraw()))
-        crow.addWidget(self.side_on)
         b = QtWidgets.QPushButton('Use in kinetics')
-        b.setToolTip('Add the cursor wavelength to the kinetics wavelengths')
+        b.setToolTip('Add the cursor wavelength to the Kinetics tab (plot, fit) and open it')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
         tl.addLayout(crow)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
@@ -1006,38 +994,8 @@ class MainWindow(QtWidgets.QMainWindow):
         c.draw_idle()
         if canvas is None:
             self._fill_peak_table(rows)
-            self.draw_side(traces)
             self._axes_from_plot()
         return rows
-
-    def draw_side(self, traces):
-        """Beside the spectra: the value at the λ cursor against the series variable, one line per series."""
-        if not self.side_on.isChecked():
-            return
-        opts = self.options()
-        source, key = self.side.picker.state()
-        xl = self.side.picker.label(traces)
-        if self.cursor_wl is None or not traces:
-            self.side.title.setText('At the λ cursor')
-            self.side.draw([], xl, '', 'Click the spectra to choose a wavelength' if traces else 'Tick some spectra')
-            return
-        wl = self.cursor_wl
-        rows = spectra.kinetics(traces, [wl], opts, source, self.cursor_win.value(), key)
-        timed = [r for r in rows if r[1] is not None]
-        groups = list(dict.fromkeys(r[3] for r in timed))
-        series = []
-        for k, g in enumerate(groups):
-            sel = [r for r in timed if r[3] == g]
-            series.append((f'{wl:.1f} nm' if g is None else f'{g}, {wl:.1f} nm', COLORS[k % len(COLORS)],
-                           [r[1] for r in sel], [r[2][0] for r in sel]))
-        self.side.title.setText(f'At {wl:.1f} nm')
-        missing = len(rows) - len(timed)
-        msg = (f'None of the {len(rows)} spectra has a value for "{xl}": choose what to plot against above'
-               if rows else 'Tick some spectra')
-        self._side_fits = self.side.draw(series, xl, spectra.y_label(traces[0], opts), msg, lines=self.k_lines.isChecked())
-        if missing and timed:
-            self.side.results.setText(self.side.results.text() + f"<br><span style='color:{theme.T['muted']}'>"
-                                      f'{missing} spectra without a value are left out</span>')
 
     def _draw_group(self, ax, traces, opts, lo, hi, label_peaks):
         """Spectra of one kind on one axis: overlaid, normalised or stacked; masked parts faint; peaks marked.
@@ -1330,7 +1288,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def current_fits(self):
         """[(where, series label, FitResult)] of the fits on show."""
         out = [('Kinetics', lab, r) for lab, r in getattr(self, '_kin_fits', [])]
-        out += [('Spectra tab, series plot', lab, r) for lab, r in self.side.fit_results]
         out += [('Map tab', lab, r) for lab, r in self.map_tab.side.fit_results]
         return out
 
@@ -1393,8 +1350,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_light(canvas, lambda: draw(self.all_traces(), canvas), path)
 
     def save_series_figure(self):
-        """The series plot beside the spectra (Spectra tab) or beside the map (Map tab)."""
-        sp = self.map_tab.side if self.tabs.currentIndex() == 2 else self.side
+        """The series plot beside the map (Map tab): the value at the selected wavelength against time, pH, ..."""
+        if self.tabs.currentIndex() != 2:
+            self.tabs.setCurrentIndex(2); self.redraw_now()
+        sp = self.map_tab.side
         path = self._ask_save('Save the series plot', self._default_name('series.png'),
                               'PNG image (*.png);;SVG drawing (*.svg);;PDF (*.pdf)')
         if path:
@@ -1439,7 +1398,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'zero_on', 'zero_wl', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over', 'side_on')
+                'k_win', 'k_norm', 'k_lines', 'hide_blanks', 'mask_over')
 
     def _load_settings(self):
         s = theme.settings()
@@ -1521,11 +1480,12 @@ with UV-vis and fluorescence in two panels, choose which panel the Y slider sets
 the Map one for the wavelength and one for the moment / pH.<br><br>
 <b>Smoothing and derivatives</b> (third row): Savitzky-Golay (window, polynomial order), moving average (window) or
 Gaussian (σ in nm); 1st or 2nd derivative by Savitzky-Golay (window, order) or finite differences. Each unmasked stretch
-is processed on its own. On a 2nd derivative the bands are minima: those are marked and listed. Everything else - the
-series plot, Kinetics, Map, export - uses the processed spectra.<br><br>
-<b>Series plot</b> (beside the spectra): the value at the λ cursor against time, pH, the excitation wavelength, a
-number after a text in the names, or the list order, over the ticked spectra; it follows the cursor.<br><br>
-<b>Fit</b> (series plot, Kinetics, Map): first order (A·e^(−kx)+C, decay or rise), first order without offset, two
+is processed on its own. On a 2nd derivative the bands are minima: those are marked and listed. Everything else -
+Kinetics, Map, export - uses the processed spectra.<br><br>
+<b>Kinetics analysis</b> is in the Kinetics tab (and beside the Map), not on the Spectra tab: place the λ cursor on
+the spectra and press "Use in kinetics" to plot the value there against time, pH, the excitation wavelength, a number
+after a text in the names, or the list order.<br><br>
+<b>Fit</b> (Kinetics, Map): first order (A·e^(−kx)+C, decay or rise), first order without offset, two
 exponentials, second order, linear, or a titration curve (pKa). Optional x range. Results: each parameter ± its
 standard error, t½, R²; a ⚠ marks parameters the data do not determine. File &gt; Export the fit results.<br><br>
 <b>Kinetics</b> (Ctrl+K): empty until you choose a wavelength (type one or more, or "Use in kinetics" under the
@@ -1539,8 +1499,8 @@ columns such as lambda_maximo_nm go on a right-hand nm axis). When the same spec
 Click the map to pick a moment and a wavelength; Up / Down and Left / Right step. Colour scale over the peak range:
 full, robust (1–99 %), or symmetric around 0 for derivatives.<br><br>
 <b>Export</b>: Ctrl+E saves what the open tab shows as CSV (spectra, kinetics table, or the map); File menu: the
-peaks table, the kinetics table, the map, the fit results. Ctrl+S saves the plot, File &gt; Save the series plot the
-one beside the spectra or the map (PNG 300 dpi, SVG, PDF; always in the light theme).<br><br>
+peaks table, the kinetics table, the map, the fit results. Ctrl+S saves the plot of the open tab, File &gt; Save the
+Map's series plot the one beside the map (PNG 300 dpi, SVG, PDF; always in the light theme).<br><br>
 Log file: {applog.LOG_FILE}"""
 
 

@@ -3,7 +3,7 @@
 #define AppName "Spectra viewer"
 ; the version comes from version.py (BUILD_INSTALLER.bat passes /DAppVersion=...); this is only the fallback
 #ifndef AppVersion
-#define AppVersion "0.5.2"
+#define AppVersion "0.5.3"
 #endif
 #define AppExe "SpectraViewer.exe"
 

@@ -234,3 +234,40 @@ def test_difference_spectra_isosbestic_and_dialogs(app, dsw_file):
     d = SVDDialog('m', np.arange(5.0), grid, np.array([np.exp(-((grid - 450) / 40) ** 2) * (1 - 0.1 * k) for k in range(5)]),
                   'Time', '', w); d.close()
     w.close()
+
+
+def test_eem_pka_and_quantum_yield_windows(app, dsw_file, tmp_path):
+    import conftest
+    import spectra_viewer
+    from analysis_dialogs import PkaDialog
+    from qy_dialog import QuantumYieldDialog, STANDARD
+    paths = []
+    for ex in (400, 445, 490):                         # one sample at three excitations: an EEM
+        params = [(k, f'{ex:.2f}' if k == 'Ex. Wavelength (nm)' else v) for k, v in conftest.FLUOR_PARAMS]
+        p = tmp_path / f'sampleA_Ex{ex}.FBSW'
+        p.write_bytes(conftest.make_dsw([('sampleA', *conftest.emission(height=800 - ex), '10/5/2026 2:31:16 PM')], params))
+        paths.append(str(p))
+    paths.append(dsw_file('abs_pH7.DSW', [('s', *spectrum(peak=445, height=0.05), '9/21/2026 10:00:00 AM')]))
+    w = spectra_viewer.MainWindow(paths)
+    w.show_eem()
+    mt = w.map_tab
+    assert mt.choice.currentText() == 'EEM' and list(mt.values) == [400, 445, 490]
+    assert mt.picker.state()[0] == 'ex' and mt.scale.currentData() == 'log'
+    mt.contours.setChecked(True); w.redraw_now()
+    fl = [t for t in w.all_traces(ticked_only=False) if t.kind == 'fluorescence']
+    uv = [t for t in w.all_traces(ticked_only=False) if t.kind != 'fluorescence']
+    d = QuantumYieldDialog(fl, uv, w.options(), rows=fl[1:3])
+    assert d.table.cellWidget(1, 0).currentText() == STANDARD
+    d.table.cellWidget(0, 3).setCurrentIndex(1)                         # A read from the UV-vis spectrum at Ex 445
+    assert d.table.cellWidget(0, 4).value() == pytest.approx(0.052, abs=0.002)
+    assert d.result.text().startswith('Φ = ')
+    d.close()
+    pH = np.arange(2, 11.0); grid = np.arange(350, 650, 2.0)
+    S = np.array([np.exp(-((grid - 430) / 40) ** 2), np.exp(-((grid - 530) / 40) ** 2)])
+    import analysis
+    Z = analysis.species_fractions(pH, [6.0]) @ S + np.random.default_rng(2).normal(0, 0.003, (len(pH), len(grid)))
+    d = PkaDialog('t', pH, grid, Z, 'pH', 'Abs')
+    assert d.text.text().startswith('pKa = 6.00') and not d.warnings
+    d.n.setValue(2)
+    assert d.warnings                                                   # a second pKa that is not there: said
+    d.close(); w.close()

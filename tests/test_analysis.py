@@ -179,3 +179,35 @@ def test_svd_counts_the_species():
     assert len(analysis.svd(grid, Z).grid) == len(grid) - 10
     with pytest.raises(ValueError):
         analysis.svd(grid, Z[:1])
+
+
+def test_whole_spectrum_pka():
+    import analysis
+    pH = np.arange(1, 12, 0.5); grid = np.arange(300, 700, 2.0)
+    S = np.array([h * np.exp(-((grid - c) / 40) ** 2) for c, h in ((420, 1), (500, 0.8), (580, 1.1))])
+    Z = analysis.species_fractions(pH, [3.2, 8.1]) @ S + np.random.default_rng(0).normal(0, 0.003, (len(pH), len(grid)))
+    r = analysis.spectral_pka(pH, grid, Z, 2)
+    assert [p for p, _e in r.pka] == pytest.approx([3.2, 8.1], abs=0.02) and r.r2 > 0.999
+    assert np.allclose(r.species, S, atol=0.02)                                   # the spectra of the forms back
+    assert analysis.species_fractions([3.2], [3.2, 8.1])[0] == pytest.approx([0.5, 0.5, 0], abs=1e-3)
+    one = analysis.spectral_pka(pH, grid, Z, 1)
+    assert one.rms > 5 * r.rms                                                    # one pKa too few: it shows
+    with pytest.raises(ValueError):
+        analysis.spectral_pka(pH[:2], grid, Z[:2], 1)
+
+
+def test_quantum_yield_single_point_and_gradient():
+    import analysis
+    q = analysis.quantum_yield(500, 0.05, 1000, 0.05, 0.9)
+    assert q.phi == pytest.approx(0.45) and q.method == 'single point'
+    q = analysis.quantum_yield(1000, 0.05, 1000, 0.05, 0.546, n=1.361, n_ref=1.339)
+    assert q.phi == pytest.approx(0.546 * (1.361 / 1.339) ** 2)                   # the refractive index correction
+    A = np.array([0.02, 0.04, 0.06, 0.08])
+    q = analysis.quantum_yield(5000 * A, A, 10000 * A, A, 0.6)
+    assert q.method == 'gradient' and q.phi == pytest.approx(0.3) and q.error == pytest.approx(0, abs=1e-9)
+    q = analysis.quantum_yield(5000 * (1 - 10 ** -A), A, 10000 * (1 - 10 ** -A), A, 0.6, absorptance=True)
+    assert q.phi == pytest.approx(0.3)                                            # proportional to the light absorbed
+    x = np.linspace(500, 700, 201)
+    assert analysis.integrate(x, np.ones_like(x), 550, 650) == pytest.approx(100)
+    with pytest.raises(ValueError):
+        analysis.quantum_yield(1, 0, 1, 0.1, 0.5)

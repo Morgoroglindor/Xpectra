@@ -70,7 +70,7 @@ def card(title=None):
 
 
 def spin(lo, hi, val, step=1.0, dec=1, suffix='', width=78):
-    s = QtWidgets.QDoubleSpinBox(); s.setRange(lo, hi); s.setValue(val); s.setSingleStep(step); s.setDecimals(dec)
+    s = QtWidgets.QDoubleSpinBox(); s.setDecimals(dec); s.setRange(lo, hi); s.setValue(val); s.setSingleStep(step)
     if suffix:
         s.setSuffix(suffix)
     s.setKeyboardTracking(False); s.setFixedWidth(width)
@@ -169,6 +169,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.theme_menu = theme.add_menu(self, vm)
         vm.addAction(A['theme'])
         vm.addAction(A['kinetics']); vm.addAction(A['map'])
+        am = self.menuBar().addMenu('&Analysis')
+        a = am.addAction('&Bands of the selected spectrum…'); a.triggered.connect(lambda: self.open_bands())
+        a = am.addAction('&Components (SVD) of the map…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_svd))
+        a = am.addAction('&pKa of the map (whole spectrum)…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_pka))
+        a = am.addAction('&Arrhenius / Eyring of the kinetics fits…'); a.triggered.connect(self.open_arrhenius)
+        am.addSeparator()
+        a = am.addAction('Fluorescence &quantum yield…'); a.triggered.connect(self.open_quantum_yield)
+        a = am.addAction('&Excitation-emission map (EEM)'); a.triggered.connect(self.show_eem)
         h = self.menuBar().addMenu('&Help')
         h.addAction(A['help'])
         a = h.addAction('Open the &log folder'); a.triggered.connect(
@@ -1406,6 +1414,38 @@ class MainWindow(QtWidgets.QMainWindow):
                         item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
                     tb.setItem(r, col, item)
         self.k_tabs.setTabText(1, f'Fit results ({len(rows)})' if rows else 'Fit results')
+
+    def _on_map(self, fn):
+        """Map-tab analyses from the menu: show the map (drawn from the ticked spectra), then run them."""
+        self.tabs.setCurrentWidget(self.map_tab)
+        self.redraw_now()
+        fn()
+
+    def show_eem(self):
+        """The Map tab on its excitation-emission map (fluorescence of one sample at two excitations or more)."""
+        self.tabs.setCurrentWidget(self.map_tab)
+        self.redraw_now()
+        c = self.map_tab.choice
+        i = next((k for k in range(c.count()) if c.itemText(k).startswith('EEM')), -1)
+        if i < 0:
+            self.statusBar().showMessage('No EEM: tick the emission spectra of one sample at two excitations or more', 8000)
+            return
+        c.setCurrentIndex(i)
+        self.map_tab.scale.setCurrentIndex(self.map_tab.scale.findData('log'))
+
+    def open_quantum_yield(self):
+        """The relative quantum yield of the fluorescence spectra open (the ticked ones first)."""
+        ticked = [t for t in self.all_traces() if t.kind == 'fluorescence']
+        every = [t for t in self.all_traces(ticked_only=False) if t.kind == 'fluorescence']
+        fluor = ticked + [t for t in every if all(t is not u for u in ticked)]
+        if not fluor:
+            self.statusBar().showMessage('Open the emission spectra of the sample and of the standard first', 6000)
+            return
+        uv = [t for t in self.all_traces(ticked_only=False) if t.kind != 'fluorescence']
+        from qy_dialog import QuantumYieldDialog
+        dlg = QuantumYieldDialog(fluor, uv, self.options(), self, rows=ticked or fluor[:1])
+        theme.register_window(dlg)
+        dlg.exec()
 
     def open_arrhenius(self):
         fits = [f for f in getattr(self, '_kin_fits', []) if f[1].ok]

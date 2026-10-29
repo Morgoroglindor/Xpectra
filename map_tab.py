@@ -21,7 +21,7 @@ from plotcanvas import PlotCanvas
 from series_widgets import SeriesPlot, VariablePicker
 
 CMAPS = ('viridis', 'magma', 'inferno', 'turbo', 'cividis', 'RdBu_r', 'coolwarm')
-SCALES = (('full', 'Full range'), ('robust', 'Robust (1–99 %)'), ('sym', 'Symmetric around 0'))
+SCALES = (('full', 'Full range'), ('robust', 'Robust (1–99 %)'), ('sym', 'Symmetric around 0'), ('log', 'Logarithmic'))
 
 
 class MapTab(QtWidgets.QWidget):
@@ -52,12 +52,17 @@ class MapTab(QtWidgets.QWidget):
         self.scale.setCurrentIndex(1)                       # robust: a spike at a mask edge does not wash out the bands
         self.scale.setToolTip('Over the peak range of the Spectra tab. Full range: lowest to highest value. Robust: without\n'
                               'the 1 % extremes at both ends (a spike, a mask edge). Symmetric: robust, zero in the middle\n'
-                              '(for derivatives, with RdBu_r or coolwarm).')
+                              '(for derivatives, with RdBu_r or coolwarm). Logarithmic: weak and strong bands together\n'
+                              '(fluorescence, EEM; from 1/1000 of the highest value).')
         h.addWidget(self.scale)
         h.addWidget(QtWidgets.QLabel('Between spectra'))
         self.between = QtWidgets.QComboBox(); self.between.addItems(['Steps', 'Interpolated'])
         self.between.setToolTip('Steps: each spectrum is a band of the map. Interpolated: smooth between neighbours.')
         h.addWidget(self.between)
+        self.contours = QtWidgets.QCheckBox('Contours')
+        self.contours.setToolTip('Contour lines over the map (as in EEM plots)')
+        self.contours.toggled.connect(lambda *_: self.draw_again())
+        h.addWidget(self.contours)
         self.minus_first = QtWidgets.QCheckBox('minus first')
         self.minus_first.setToolTip('Difference map: every spectrum minus the first of the series')
         self.minus_first.toggled.connect(lambda *_: self.draw_again())
@@ -65,6 +70,10 @@ class MapTab(QtWidgets.QWidget):
         b = QtWidgets.QPushButton('Components (SVD)…')
         b.setToolTip('Singular value decomposition of the map: how many species, their spectra and their profiles')
         b.clicked.connect(self.open_svd)
+        h.addWidget(b)
+        b = QtWidgets.QPushButton('pKa (whole spectrum)…')
+        b.setToolTip('pKa from all the wavelengths of a titration at once (the map should run up the pH)')
+        b.clicked.connect(self.open_pka)
         h.addWidget(b)
         h.addStretch(1)
         v.addWidget(bar)
@@ -112,6 +121,14 @@ class MapTab(QtWidgets.QWidget):
             series = spectra.series_names(group)
             for s in series:
                 out.append((name if s is None else f'{name}: {s}', kind, s))
+            if kind == 'fluorescence':                      # excitation-emission maps: one per sample, all its Ex
+                bases = {}
+                for t in group:
+                    if getattr(t, 'excitation', None):
+                        bases.setdefault(spectra.series_key(t.name), set()).add(5 * round(t.excitation / 5))
+                eem = [b for b, ex in bases.items() if len(ex) >= 2]
+                for b in eem:
+                    out.append(('EEM' if len(eem) == 1 else f'EEM: {b}', kind, ('eem', b)))
         return out
 
     def _selected(self, traces):
@@ -127,6 +144,11 @@ class MapTab(QtWidgets.QWidget):
         if not choices:
             return []
         _text, kind, s = choices[max(self.choice.currentIndex(), 0)]
+        if isinstance(s, tuple):                            # an EEM: the sample at every excitation, up the Ex
+            if self.picker.state()[0] != 'ex':
+                self.picker.set_state(('ex', ''))
+            return [t for t in traces if t.kind == kind and getattr(t, 'excitation', None)
+                    and spectra.series_key(t.name) == s[1]]
         return [t for t in traces if t.kind == kind and (s is None or spectra.trace_key(t) == s)]
 
     def _matrix(self, traces, opts):
@@ -188,6 +210,12 @@ class MapTab(QtWidgets.QWidget):
         cmap = matplotlib.colormaps[self.cmap.currentText()].with_extremes(bad=(0, 0, 0, 0))   # masked: blank
         mesh = ax.pcolormesh(_edges(self.grid), _edges(vy), np.ma.masked_invalid(Z), cmap=cmap, norm=norm,
                              shading='flat', rasterized=True)
+        if self.contours.isChecked() and Z.shape[0] >= 2 and np.isfinite(Z).sum() > 4:
+            if isinstance(norm, mcolors.LogNorm):           # levels evenly spaced on the log scale
+                levels, Zc = np.geomspace(norm.vmin, norm.vmax, 8), np.where(Z > 0, Z, np.nan)
+            else:
+                levels, Zc = np.linspace(norm.vmin, norm.vmax, 10)[1:-1], Z
+            ax.contour(self.grid, vy, np.ma.masked_invalid(Zc), levels=levels, colors='white', linewidths=0.6, alpha=0.8)
         ax.axvline(self.grid[j], color='white', lw=0.8, ls='--', alpha=0.9)
         ax.axhline(self.values[self.sel_row], color='white', lw=0.8, ls='--', alpha=0.9)
         ax.set_ylabel(vlabel)
@@ -269,11 +297,28 @@ class MapTab(QtWidgets.QWidget):
         theme.register_window(dlg)
         dlg.exec()
 
+    def open_pka(self):
+        if len(self.values) < 3:
+            self.win.statusBar().showMessage('The map needs three spectra or more (a titration up the pH)', 5000); return
+        from analysis_dialogs import PkaDialog
+        source, key = self.picker.state()
+        opts = self.win.options()
+        sel = self._selected(self.win.all_traces())
+        dlg = PkaDialog(self.choice.currentText() or 'the map', self.values, self.grid, self.Z,
+                        spectra.variable_label(source, key), spectra.y_label(sel[0], opts) if sel else '', self)
+        theme.register_window(dlg)
+        dlg.exec()
+
     def _norm(self, Z):
         fin = Z[np.isfinite(Z)]
         if not len(fin):
             return mcolors.Normalize(0, 1)
         mode = self.scale.currentData()
+        if mode == 'log':
+            top = float(np.percentile(fin, 99.5))
+            if top <= 0:
+                return mcolors.Normalize(float(fin.min()), float(fin.max()) or 1)
+            return mcolors.LogNorm(top / 1000, top, clip=True)
         if mode == 'full':
             lo, hi = float(fin.min()), float(fin.max())
         else:                                               # robust and symmetric: without the 1 % extremes

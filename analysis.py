@@ -4,6 +4,8 @@ analysis.py - analyses of a set of spectra (no Qt here):
     isosbestic_points(grid, Z)          wavelengths where the spectra of a series all cross (A -> B with no third form)
     fit_bands(x, y, n, ...)             a spectrum as a sum of Gaussian / Lorentzian bands (in nm or in energy)
     svd(Z)                              singular values, spectral components and their profiles; how many species
+    spectral_pka(values, grid, Z, n)    pKa from whole spectra of a titration, and the spectra of the forms
+    quantum_yield(F, A, F_ref, ...)     relative fluorescence quantum yield (single point or gradient)
 
 Z is a matrix of spectra on a common wavelength grid (rows: spectra, e.g. spectra.series_matrix()).
 """
@@ -222,3 +224,143 @@ def svd(grid, Z, max_components=8):
         if np.sum(Vt[i]) < 0:
             Vt[i] *= -1; U[:, i] *= -1
     return SVDResult(s[:k], Vt[:k], (U[:, :k] * s[:k]).T, g, var[:k], species)
+
+
+# ------------------------------------------------------------------------------------------------ whole-spectrum pKa
+@dataclass
+class PkaResult:
+    pka: list                                               # [(value, standard error)] in ascending order
+    species: np.ndarray                                     # rows: the spectrum of each form, most protonated first
+    grid: np.ndarray                                        # wavelengths used
+    values: np.ndarray                                      # pH of the spectra used
+    fitted: np.ndarray                                      # the model of each spectrum (rows) on grid
+    data: np.ndarray                                        # the spectra fitted (rows) on grid
+    r2: float = math.nan
+    rms: float = math.nan
+
+    def fractions(self, pH):
+        return species_fractions(pH, [p for p, _e in self.pka])
+
+
+def species_fractions(pH, pkas):
+    """Fractions of the n+1 forms of an acid with n pKa (H_nA first) at each pH: rows pH, columns forms."""
+    pH = np.atleast_1d(np.asarray(pH, float))
+    logs = [np.zeros_like(pH)]                              # log10 of [H_(n-i)A] / [H_nA]
+    for p in pkas:
+        logs.append(logs[-1] + pH - p)
+    L = np.array(logs).T
+    L -= L.max(axis=1, keepdims=True)
+    F = 10.0 ** L
+    return F / F.sum(axis=1, keepdims=True)
+
+
+def spectral_pka(values, grid, Z, n_pka=1, starts=None):
+    """pKa from whole spectra (rows of Z at the pH in values): every spectrum is a mix of n_pka + 1 forms in the
+    proportions the pKa give (Henderson-Hasselbalch); for each set of pKa the spectra of the forms come from linear
+    least squares, and the pKa are what makes the residual smallest over all wavelengths at once. Wavelengths where any
+    spectrum is NaN are left out."""
+    from scipy.optimize import least_squares
+    values = np.asarray(values, float)
+    Z = np.asarray(Z, float)
+    keep = np.all(np.isfinite(Z), axis=0)
+    g, M = np.asarray(grid)[keep], Z[:, keep]
+    n = len(values)
+    if n < n_pka + 2 or M.shape[1] < 2:
+        raise ValueError(f'needs at least {n_pka + 2} spectra sharing two wavelengths for {n_pka} pKa')
+
+    def resid(p):
+        C = species_fractions(values, np.sort(p))
+        S, *_ = np.linalg.lstsq(C, M, rcond=None)
+        return (M - C @ S).ravel()
+    lo, hi = float(values.min()), float(values.max())
+    if starts is None:                                      # the best of a coarse grid of starting points
+        cands = np.linspace(lo, hi, 9)[1:-1]
+        best = None
+        import itertools
+        for combo in itertools.combinations(cands, n_pka):
+            ss = float(np.sum(resid(np.array(combo)) ** 2))
+            if best is None or ss < best[0]:
+                best = (ss, np.array(combo))
+        starts = best[1]
+    r = least_squares(resid, np.asarray(starts, float), bounds=(lo - 1.5, hi + 1.5))
+    p = np.sort(r.x)
+    C = species_fractions(values, p)
+    S, *_ = np.linalg.lstsq(C, M, rcond=None)
+    fit = C @ S
+    ss = float(np.sum((M - fit) ** 2))
+    dof = max(M.size - n_pka - S.size, 1)
+    try:
+        cov = np.linalg.inv(r.jac.T @ r.jac) * ss / dof
+        err = np.sqrt(np.abs(np.diag(cov)))[np.argsort(r.x)]
+    except np.linalg.LinAlgError:
+        err = np.full(n_pka, np.nan)
+    tot = float(np.sum((M - M.mean()) ** 2))
+    return PkaResult([(float(a), float(e)) for a, e in zip(p, err)], S, g, values, fit, M,
+                     1 - ss / tot if tot > 0 else math.nan, math.sqrt(ss / M.size))
+
+
+# ------------------------------------------------------------------------------------------------ quantum yield
+# Fluorescence standards: (name, quantum yield, solvent, refractive index). Literature values (Brouwer, Pure Appl. Chem.
+# 83, 2213 (2011) and the papers it cites); they are starting points - use the value your lab uses (it is editable).
+QY_STANDARDS = (
+    ('Quinine sulfate, 0.5 M H₂SO₄', 0.546, '0.5 M H₂SO₄', 1.339),
+    ('Quinine sulfate, 0.1 M HClO₄', 0.60, '0.1 M HClO₄', 1.333),
+    ('Fluorescein, 0.1 M NaOH', 0.925, '0.1 M NaOH', 1.334),
+    ('Rhodamine 6G, ethanol', 0.94, 'Ethanol', 1.361),
+    ('Rhodamine 101, ethanol', 0.913, 'Ethanol', 1.361),
+    ('Cresyl violet, methanol', 0.54, 'Methanol', 1.329),
+    ('Coumarin 153, ethanol', 0.53, 'Ethanol', 1.361),
+)
+SOLVENTS = (('Water', 1.333), ('0.1 M NaOH', 1.334), ('0.5 M H₂SO₄', 1.339), ('0.1 M HClO₄', 1.333),
+            ('Methanol', 1.329), ('Ethanol', 1.361), ('Acetonitrile', 1.344), ('Ethyl acetate', 1.372),
+            ('Acetone', 1.359), ('THF', 1.407), ('Dichloromethane', 1.424), ('Chloroform', 1.446),
+            ('DMF', 1.431), ('DMSO', 1.479), ('Toluene', 1.497), ('Cyclohexane', 1.426))
+
+
+def integrate(x, y, lo, hi):
+    """The area under y(x) between lo and hi (nm); NaN points left out."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    m = (x >= lo) & (x <= hi) & np.isfinite(y)
+    if m.sum() < 2:
+        return math.nan
+    o = np.argsort(x[m])
+    return float(np.trapezoid(y[m][o], x[m][o]))
+
+
+def light_absorbed(A, absorptance=False):
+    """What the fluorescence is proportional to: A itself (dilute), or the fraction of light absorbed, 1 - 10^-A."""
+    A = np.asarray(A, float)
+    return 1 - 10 ** -A if absorptance else A
+
+
+@dataclass
+class QuantumYield:
+    phi: float
+    error: float                                            # standard error (gradient method), else NaN
+    method: str                                             # 'single point' / 'gradient'
+    slope: float = math.nan                                 # integrated F per unit absorbed (sample)
+    slope_ref: float = math.nan
+
+
+def quantum_yield(F, A, F_ref, A_ref, phi_ref, n=1.333, n_ref=1.333, absorptance=False):
+    """Relative quantum yield: phi = phi_ref * (F / f(A)) / (F_ref / f(A_ref)) * n^2 / n_ref^2, F the integrated
+    emission, f(A) the light absorbed at the excitation wavelength. With several solutions of each (lists), the
+    slopes of F against f(A) (lines through the origin) replace the ratios - the gradient method, with its error."""
+    F, A, F_ref, A_ref = (np.atleast_1d(np.asarray(v, float)) for v in (F, A, F_ref, A_ref))
+    fa, fr = light_absorbed(A, absorptance), light_absorbed(A_ref, absorptance)
+    if np.any(fa <= 0) or np.any(fr <= 0):
+        raise ValueError('every absorbance must be above zero')
+
+    def slope(x, y):
+        s = float(np.sum(x * y) / np.sum(x * x))
+        if len(x) < 2:
+            return s, math.nan
+        res = y - s * x
+        return s, math.sqrt(float(np.sum(res ** 2)) / (len(x) - 1) / float(np.sum(x * x)))
+    k, ek = slope(fa, F)
+    kr, ekr = slope(fr, F_ref)
+    phi = phi_ref * k / kr * n ** 2 / n_ref ** 2
+    if len(F) > 1 and len(F_ref) > 1:
+        err = abs(phi) * math.sqrt((ek / k) ** 2 + (ekr / kr) ** 2)
+        return QuantumYield(phi, err, 'gradient', k, kr)
+    return QuantumYield(phi, math.nan, 'single point', k, kr)

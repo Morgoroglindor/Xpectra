@@ -5,6 +5,8 @@ analysis_dialogs.py - windows for the analyses of analysis.py:
                     the fit, its components and residuals, and a table of the bands
     SVDDialog       the components of a series (Map tab > Components (SVD)…): singular values, spectral components and
                     their profiles against time / pH / ...
+    PkaDialog       pKa from whole spectra of a titration (Map tab > pKa (whole spectrum)…): the spectra of the forms,
+                    their distribution against pH, the fit at two wavelengths and the residual of each spectrum
 """
 import csv
 
@@ -19,11 +21,24 @@ COMP_COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B',
 
 
 def _spin(lo, hi, val, step, dec, suffix=''):
-    s = QtWidgets.QDoubleSpinBox(); s.setRange(lo, hi); s.setValue(val); s.setSingleStep(step); s.setDecimals(dec)
+    s = QtWidgets.QDoubleSpinBox(); s.setDecimals(dec); s.setRange(lo, hi); s.setValue(val); s.setSingleStep(step)
     s.setKeyboardTracking(False)
     if suffix:
         s.setSuffix(suffix)
     return s
+
+
+def _style(f, axes):
+    """Theme colours for a figure laid out by hand (not by PlotCanvas.layout)."""
+    for a in axes:
+        a.set_facecolor(theme.T['fig_bg'])
+        for sp in a.spines.values():
+            sp.set_color(theme.T['fig_fg'])
+        a.tick_params(colors=theme.T['fig_fg'], which='both')
+        a.xaxis.label.set_color(theme.T['fig_fg']); a.yaxis.label.set_color(theme.T['fig_fg'])
+        a.title.set_color(theme.T['fig_fg'])
+        a.grid(True, color=theme.T['fig_grid'], lw=0.6)
+    f.set_facecolor(theme.T['fig_bg'])
 
 
 def _fill(tb, header, rows):
@@ -202,15 +217,7 @@ class SVDDialog(QtWidgets.QDialog):
             a2.plot(s.grid, s.spectra[i], color=col, lw=1.3, label=f'component {i + 1} ({s.explained[i]:.2f} %)')
         a1.set_xlabel(self.var_label); a1.set_ylabel('Weight'); a1.set_title('Profiles', fontsize=9)
         a2.set_xlabel('Wavelength (nm)'); a2.set_ylabel('Spectral component'); a2.legend(fontsize=8)
-        for a in (a0, a1, a2):
-            a.set_facecolor(theme.T['fig_bg'])
-            for sp in a.spines.values():
-                sp.set_color(theme.T['fig_fg'])
-            a.tick_params(colors=theme.T['fig_fg'], which='both')
-            a.xaxis.label.set_color(theme.T['fig_fg']); a.yaxis.label.set_color(theme.T['fig_fg'])
-            a.title.set_color(theme.T['fig_fg'])
-            a.grid(True, color=theme.T['fig_grid'], lw=0.6)
-        f.set_facecolor(theme.T['fig_bg'])
+        _style(f, (a0, a1, a2))
         self.plot.draw_idle()
         self.text.setText('Singular values: ' + ', '.join(f'{x:.4g}' for x in s.s) + '   ·   variance (%): '
                           + ', '.join(f'{x:.3g}' for x in s.explained))
@@ -231,3 +238,139 @@ class SVDDialog(QtWidgets.QDialog):
             w.writerow([]); w.writerow([self.var_label] + [f'profile {i + 1}' for i in range(k)])
             for j, val in enumerate(self.values):
                 w.writerow([f'{val:g}'] + [f'{s.profiles[i][j]:.6g}' for i in range(k)])
+
+
+class PkaDialog(QtWidgets.QDialog):
+    """Whole-spectrum pKa of a titration (the map's matrix: rows at the pH in values)."""
+
+    def __init__(self, title, values, grid, Z, var_label, unit, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f'pKa of {title}')
+        self.resize(1150, 760)
+        self.values, self.grid, self.Z = np.asarray(values, float), np.asarray(grid, float), np.asarray(Z, float)
+        self.var_label, self.unit = var_label, unit
+        v = QtWidgets.QVBoxLayout(self)
+        bar = QtWidgets.QHBoxLayout()
+        self.n = QtWidgets.QSpinBox(); self.n.setRange(1, 3)
+        self.n.setToolTip('How many protonation steps: 1 pKa = 2 forms, 2 pKa = 3 forms, ...')
+        p0, p1 = float(self.values.min()), float(self.values.max())
+        g0, g1 = float(self.grid.min()), float(self.grid.max())
+        self.plo = _spin(p0, p1, p0, 0.1, 2); self.phi = _spin(p0, p1, p1, 0.1, 2)
+        self.lo = _spin(g0, g1, g0, 5, 0, ' nm'); self.hi = _spin(g0, g1, g1, 5, 0, ' nm')
+        for w in (QtWidgets.QLabel('pKa'), self.n, QtWidgets.QLabel(f'{var_label} from'), self.plo,
+                  QtWidgets.QLabel('to'), self.phi, QtWidgets.QLabel('wavelengths'), self.lo, QtWidgets.QLabel('–'), self.hi):
+            bar.addWidget(w)
+        note = QtWidgets.QLabel("Every spectrum as a mix of the forms in the proportions the pKa give; all wavelengths "
+                                "at once. Check the forms' spectra and the residuals; leave out points measured apart.")
+        note.setWordWrap(True)
+        bar.addWidget(note, 1)
+        v.addLayout(bar)
+        self.plot = PlotCanvas()
+        v.addWidget(self.plot, 1)
+        self.text = QtWidgets.QLabel(); self.text.setWordWrap(True)
+        self.text.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(self.text)
+        buttons = QtWidgets.QDialogButtonBox()
+        b = buttons.addButton('Export CSV…', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole); b.clicked.connect(self.export)
+        buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Close).clicked.connect(self.accept)
+        v.addWidget(buttons)
+        for w in (self.n, self.plo, self.phi, self.lo, self.hi):
+            w.valueChanged.connect(lambda *_: self.fit())
+        self.res = None
+        self.fit()
+
+    def _data(self):
+        a, b = sorted((self.plo.value(), self.phi.value()))
+        rows = (self.values >= a - 1e-9) & (self.values <= b + 1e-9)
+        c, d = sorted((self.lo.value(), self.hi.value()))
+        cols = (self.grid >= c) & (self.grid <= d)
+        return self.values[rows], self.grid[cols], self.Z[rows][:, cols]
+
+    def fit(self):
+        vals, grid, Z = self._data()
+        n = self.n.value()
+        f = self.plot.fig
+        self.plot.panels = []; self.plot.twins = {}
+        f.clear()
+        try:
+            r = analysis.spectral_pka(vals, grid, Z, n)
+            fewer = analysis.spectral_pka(vals, grid, Z, n - 1) if n > 1 else None
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.res = None
+            a = f.add_subplot(111); a.text(0.5, 0.5, str(e), ha='center', va='center', transform=a.transAxes)
+            _style(f, [a]); self.plot.draw_idle(); self.text.setText(str(e))
+            return
+        self.res = r
+        gs = f.add_gridspec(2, 2)
+        a0, a1, a2, a3 = (f.add_subplot(gs[i, j]) for i in range(2) for j in range(2))
+        self.plot.panels = [a0]
+        fine = np.linspace(vals.min(), vals.max(), 300)
+        F = r.fractions(fine)
+        for k in range(n + 1):
+            col = COMP_COLORS[k % len(COMP_COLORS)]
+            a0.plot(r.grid, r.species[k], color=col, lw=1.4, label=_form(k, n))
+            a1.plot(fine, F[:, k], color=col, lw=1.4, label=_form(k, n))
+        for p, _e in r.pka:
+            a1.axvline(p, color=theme.T['fig_fg'], lw=0.7, ls='--', alpha=0.7)
+        a0.set_xlabel('Wavelength (nm)'); a0.set_ylabel(self.unit or 'Signal'); a0.set_title('Spectra of the forms', fontsize=9)
+        a0.legend(fontsize=8)
+        a1.set_xlabel(self.var_label); a1.set_ylabel('Fraction'); a1.set_title('Distribution', fontsize=9)
+        js = sorted({int(np.argmax(np.abs(r.species[0] - r.species[-1]))), int(np.argmax(r.species[-1]))})
+        for i, j in enumerate(js):                          # the data at the wavelengths that change most
+            col = COMP_COLORS[(i + 4) % len(COMP_COLORS)]
+            a2.plot(r.values, r.data[:, j], 'o', color=col, ms=4, label=f'{r.grid[j]:.0f} nm')
+            a2.plot(fine, F @ r.species[:, j], '-', color=col, lw=1.2)
+        a2.set_xlabel(self.var_label); a2.set_ylabel(self.unit or 'Signal'); a2.set_title('Data and fit', fontsize=9)
+        a2.legend(fontsize=8)
+        rms = np.sqrt(np.mean((r.data - r.fitted) ** 2, axis=1))
+        width = 0.6 * float(np.min(np.diff(r.values))) if len(r.values) > 1 else 1.0
+        a3.bar(r.values, rms, width=width, color=theme.current_accent)
+        a3.set_xlabel(self.var_label); a3.set_ylabel('rms residual'); a3.set_title('Residual of each spectrum', fontsize=9)
+        _style(f, (a0, a1, a2, a3))
+        self.plot.draw_idle()
+        lo, hi = float(vals.min()), float(vals.max())
+        parts = [f'pKa{i + 1 if n > 1 else ""} = {p:.2f} ± {e:.2f}' for i, (p, e) in enumerate(r.pka)]
+        self.warnings = []
+        if any(not lo <= p <= hi for p, _e in r.pka):
+            self.warnings.append(f'a pKa outside the measured range ({lo:g}–{hi:g}): not determined, use one pKa fewer')
+        if any(abs(r.pka[i + 1][0] - r.pka[i][0]) < 0.3 for i in range(n - 1)):
+            self.warnings.append('two pKa (nearly) the same: the data do not tell them apart, use one pKa fewer')
+        if fewer is not None and r.rms > 0.8 * fewer.rms:
+            self.warnings.append(f'barely better than with {n - 1} pKa (rms {r.rms:.3g} against {fewer.rms:.3g}): '
+                                 f'the extra pKa may be fitting noise or drift')
+        if any(e > 0.5 for _p, e in r.pka):
+            self.warnings.append('a pKa with an error above 0.5: poorly determined')
+        line = '   ·   '.join(parts) + f'   ·   R² = {r.r2:.5f}, rms = {r.rms:.3g}, {len(r.values)} spectra × {len(r.grid)} λ'
+        if fewer is not None:
+            line += f'   ·   with {n - 1} pKa: rms = {fewer.rms:.3g}'
+        self.text.setText(line + ('\n⚠ ' + '; '.join(self.warnings) if self.warnings else ''))
+
+    def export(self):
+        r = self.res
+        if r is None:
+            return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Export the pKa fit', 'pka.csv', 'CSV (*.csv)')
+        if not path:
+            return
+        n = len(r.pka)
+        with open(path, 'w', newline='', encoding='utf-8') as fh:
+            w = csv.writer(fh)
+            w.writerow(['pKa', 'standard error'])
+            for p, e in r.pka:
+                w.writerow([f'{p:.4f}', f'{e:.4f}'])
+            w.writerow(['R2', f'{r.r2:.6f}']); w.writerow(['rms', f'{r.rms:.6g}'])
+            w.writerow([]); w.writerow(['wavelength (nm)'] + [_form(k, n) for k in range(n + 1)])
+            for j, g in enumerate(r.grid):
+                w.writerow([f'{g:.3f}'] + [f'{r.species[k][j]:.6g}' for k in range(n + 1)])
+            w.writerow([]); w.writerow([self.var_label] + [f'fraction {_form(k, n)}' for k in range(n + 1)])
+            F = r.fractions(r.values)
+            for i, val in enumerate(r.values):
+                w.writerow([f'{val:g}'] + [f'{F[i, k]:.6g}' for k in range(n + 1)])
+
+
+def _form(k, n):
+    """The name of form k of an acid with n pKa: H₂A, HA⁻, A²⁻ ..."""
+    h = n - k
+    sub = {0: '', 1: '', 2: '₂', 3: '₃'}[h]
+    charge = {0: '', 1: '⁻', 2: '²⁻', 3: '³⁻'}[k]
+    return (f'H{sub}' if h else '') + 'A' + charge

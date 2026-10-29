@@ -1,2 +1,2 @@
 """Version of the Spectra viewer (shown in Help > About and written into the installer by BUILD_INSTALLER.bat)."""
-__version__ = '0.6.3'
+__version__ = '0.7.0'

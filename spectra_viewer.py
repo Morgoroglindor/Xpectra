@@ -54,8 +54,9 @@ PAPER_FIRST = '#E8930C'                                     # paper style: the f
 PAPER_FIT = '#E3120B'                                       # paper style: fitted curves
 PAPER_ASPECT = 0.84                                         # paper style: plot height / width (the paper's Fig. 5)
 # View > Plot proportions: each plot's height / width ('auto': fill the area, PAPER_ASPECT in paper style)
-ASPECTS = (('auto', 'Automatic (fill; paper style 0.84)'), ('fill', 'Fill the plot area'),
-           ('0.84', 'Like the paper (height 0.84 × width)'), ('0.75', '4:3 (0.75)'), ('0.667', '3:2 (0.67)'),
+ORIGIN_ASPECT = 0.81                                        # an Origin graph page (the lab's figures)
+ASPECTS = (('auto', 'Automatic (Origin 0.81; paper style 0.84)'), ('fill', 'Fill the plot area'),
+           ('0.81', 'Like Origin (height 0.81 × width)'), ('0.84', 'Like the paper (height 0.84 × width)'), ('0.75', '4:3 (0.75)'), ('0.667', '3:2 (0.67)'),
            ('0.5625', '16:9 (0.56)'), ('1', 'Square'), ('custom', 'Custom…'))
 
 
@@ -89,12 +90,49 @@ def paper_axes(c, invert=False, aspect=None):
                 leg.set_frame_on(False)
 
 
+COLOR_SCHEMES = (('own', 'Each its own'), ('viridis', 'Gradient · viridis'), ('plasma', 'Gradient · plasma'),
+                 ('coolwarm', 'Gradient · blue → red'), ('turbo', 'Gradient · rainbow'), ('Blues', 'Shades of blue'),
+                 ('Reds', 'Shades of red'), ('Purples', 'Shades of purple'), ('Greys', 'Shades of grey'),
+                 ('tab10', 'Distinct colours'))
+
+
+class Section(QtWidgets.QWidget):
+    """A fold-up group of settings: a header button (▸ / ▾) over a form of (label, widget) rows."""
+
+    def __init__(self, title, rows, open_=True, parent=None):
+        super().__init__(parent)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(2)
+        self.head = QtWidgets.QToolButton(); self.head.setText(title.replace('&', '&&')); self.head.setCheckable(True)
+        self.head.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.head.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.head.setStyleSheet('QToolButton { border: none; font-weight: bold; text-align: left; padding: 3px 0; }')
+        self.body = QtWidgets.QWidget()
+        f = QtWidgets.QFormLayout(self.body); f.setContentsMargins(14, 0, 0, 6); f.setSpacing(5)
+        for label, w in rows:
+            if label:
+                f.addRow(label, w)
+            else:
+                f.addRow(w)
+        v.addWidget(self.head); v.addWidget(self.body)
+        key = 'panel/' + title
+        saved = theme.settings().value(key)
+        self.head.setChecked(open_ if saved is None else str(saved).lower() == 'true')
+        self.head.toggled.connect(self._toggled)
+        self.head.toggled.connect(lambda on: theme.settings().setValue(key, 'true' if on else 'false'))
+        self._toggled(self.head.isChecked())
+
+    def _toggled(self, on):
+        self.head.setArrowType(QtCore.Qt.ArrowType.DownArrow if on else QtCore.Qt.ArrowType.RightArrow)
+        self.body.setVisible(on)
+
+
 def set_aspect(c, aspect):
     """Each panel of a canvas (and its right-hand axis) at height / width = aspect; None: filling the area."""
     for ax in c.panels:
-        ax.set_box_aspect(aspect)
-        if ax in c.twins:
-            c.twins[ax].set_box_aspect(aspect)
+        for a in (ax, c.twins.get(ax)):
+            if a is not None:
+                a.set_box_aspect(aspect)
+                a.set_anchor('W' if aspect else 'C')       # beside the Abs slider; the spare width on the right
 
 
 def natural_key(s):
@@ -147,6 +185,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._building = False
         self._actions(); self._menu(); self._toolbar(); self._statusbar()
         self._build()
+        self._set_custom_text(); self._sync_aspect_combo()
         theme.listeners.append(self._retheme)
         self._load_settings()
         if paths:
@@ -430,20 +469,48 @@ class MainWindow(QtWidgets.QMainWindow):
                                   'UV-vis: the solvent cutoff (the instrument reads 10 there, or jumps about);\n'
                                   'fluorescence: scattered excitation light at Ex and 2 × Ex (± both slits),\n'
                                   'and readings at the detector ceiling (1000 a.u.).')
-        widgets = [[QtWidgets.QLabel('Display'), self.mode, QtWidgets.QLabel('spacing'), self.offset,
-                    QtWidgets.QLabel('Layout'), self.layout_mode, QtWidgets.QLabel('Baseline'), self.base_mode,
-                    self.zero_wl, self.zero_wl2, self.legend_on,
-                    self.mask_over],
-                   [self.peaks_on, QtWidgets.QLabel('prominence'), self.prom_pct, QtWidgets.QLabel('in'), self.peak_lo,
-                    QtWidgets.QLabel('–'), self.peak_hi, QtWidgets.QLabel('Normalise in'), self.norm_lo,
-                    QtWidgets.QLabel('–'), self.norm_hi, self.iso_on, QtWidgets.QLabel('Subtract'), self.diff_mode],
-                   [QtWidgets.QLabel('Smoothing'), self.sm_method, QtWidgets.QLabel('window'), self.sm_window,
-                    QtWidgets.QLabel('order'), self.sm_poly, QtWidgets.QLabel('σ'), self.sm_sigma,
-                    QtWidgets.QLabel('Derivative'), self.deriv, QtWidgets.QLabel('by'), self.deriv_method]]
-        for r, ws in enumerate(widgets):
-            for c, wdg in enumerate(ws):
-                g.addWidget(wdg, r, c)
-        g.setColumnStretch(len(widgets[0]), 1)
+        # lines and colours
+        self.col_map = QtWidgets.QComboBox()
+        for k_, t_ in COLOR_SCHEMES:
+            self.col_map.addItem(t_, k_)
+        self.col_map.setToolTip('The colours of the spectra: each its own (double-click a spectrum in the list, or\n'
+                                'right-click > Colour…), or a gradient / distinct colours over the spectra of each plot\n'
+                                'in series order (time, pH, …)')
+        self.col_rev = QtWidgets.QCheckBox('Reverse'); self.col_rev.setToolTip('The gradient the other way round')
+        self.line_w = spin(0.3, 5, 1.3, 0.1, 1, ' pt', 80); self.line_w.setToolTip('Width of the spectra lines')
+        b_col = QtWidgets.QPushButton('Colour of the selected spectrum…')
+        b_col.setToolTip('The colour of the spectrum selected in the list (also: double-click it)')
+        b_col.clicked.connect(self.colour_selected)
+        self.aspect_combo = QtWidgets.QComboBox()
+        for k_, t_ in ASPECTS:
+            self.aspect_combo.addItem(t_, k_)
+        self.aspect_combo.setToolTip('The shape of the plot: height / width (also View > Plot proportions)')
+        self.aspect_combo.activated.connect(lambda i: self.set_aspect(self.aspect_combo.itemData(i)))
+        self.col_map.currentIndexChanged.connect(lambda *_: self.redraw())
+        self.col_rev.toggled.connect(lambda *_: self.redraw())
+        self.line_w.valueChanged.connect(lambda *_: self.redraw())
+
+        def pair(a, b, sep='–'):
+            w_ = QtWidgets.QWidget(); h_ = QtWidgets.QHBoxLayout(w_); h_.setContentsMargins(0, 0, 0, 0)
+            h_.addWidget(a); h_.addWidget(QtWidgets.QLabel(sep)); h_.addWidget(b); h_.addStretch(1)
+            return w_
+        sections = (
+            ('Display', True, [('Display', self.mode), ('Stack spacing', self.offset), ('Layout', self.layout_mode),
+                               ('', self.legend_on), ('', self.mask_over)]),
+            ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
+                                       ('Line width', self.line_w), ('', b_col)]),
+            ('Peaks', False, [('', self.peaks_on), ('Prominence', self.prom_pct),
+                              ('Search in', pair(self.peak_lo, self.peak_hi)), ('', self.iso_on)]),
+            ('Baseline & subtract', False, [('Baseline', self.base_mode), ('λ₁', self.zero_wl), ('λ₂', self.zero_wl2),
+                                            ('Subtract', self.diff_mode)]),
+            ('Normalise', False, [('Normalise in', pair(self.norm_lo, self.norm_hi))]),
+            ('Smoothing & derivative', False, [('Smoothing', self.sm_method), ('Window', self.sm_window),
+                                               ('Order', self.sm_poly), ('σ', self.sm_sigma),
+                                               ('Derivative', self.deriv), ('By', self.deriv_method)]))
+        g.setContentsMargins(6, 6, 6, 6); g.setVerticalSpacing(4)
+        for r, (title, open_, rows) in enumerate(sections):
+            g.addWidget(Section(title, rows, open_), r, 0)
+        g.setRowStretch(len(sections), 1)
         for wdg in (self.mode, self.layout_mode, self.sm_method, self.deriv, self.deriv_method):
             wdg.currentIndexChanged.connect(lambda *_: (self._processing_fields(), self.redraw()))
         for wdg in (self.sm_window, self.sm_poly, self.sm_sigma):
@@ -456,7 +523,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.diff_mode.currentIndexChanged.connect(lambda *_: self.redraw())
         for wdg in (self.peaks_on, self.legend_on, self.mask_over, self.iso_on):
             wdg.toggled.connect(lambda *_: self.redraw())
-        v.addWidget(bar)
+        side = QtWidgets.QScrollArea(); side.setWidget(bar); side.setWidgetResizable(True)
+        side.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        side.setMinimumWidth(250); side.setMaximumWidth(420)
+        self.settings_panel = side
 
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
         self.spec_plot = PlotCanvas()
@@ -465,17 +536,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.spec_plot.on_reset = self.redraw
         self.spec_plot.on_view_changed = self._axes_from_plot
         pw = QtWidgets.QWidget(); pl = QtWidgets.QVBoxLayout(pw); pl.setContentsMargins(0, 0, 0, 0); pl.setSpacing(3)
-        pl.addWidget(self.spec_plot, 1)
-        # the axes as LC viewer's spectrum has them: a range slider (and typed limits) for x and for y
+        # the axes as LC viewer's spectrum has them: a range slider (and typed limits) for x below and for y on the left
+        prow = QtWidgets.QHBoxLayout(); prow.setSpacing(4)
+        self.ax_y = AxisRange('Abs', 4, vertical=True)
+        self.ax_y.setToolTip('The absorbance (or intensity) range shown; moving it switches Auto Y off')
+        self.ax_y.changed.connect(self._y_from_slider)
+        prow.addWidget(self.ax_y)
+        prow.addWidget(self.spec_plot, 1)
+        pl.addLayout(prow, 1)
         self.ax_x = AxisRange('Wavelength', 1, ' nm')
         self.ax_x.setToolTip('The wavelength range shown: drag the ends, or the band to move it; or type the limits')
         self.ax_x.changed.connect(lambda a, b: self.spec_plot.set_limits(x=(a, b)))
-        pl.addWidget(self.ax_x)
         yrow = QtWidgets.QHBoxLayout(); yrow.setSpacing(6)
-        self.ax_y = AxisRange('Abs', 4)
-        self.ax_y.setToolTip('The absorbance (or intensity) range shown; moving it switches Auto Y off')
-        self.ax_y.changed.connect(self._y_from_slider)
-        yrow.addWidget(self.ax_y, 1)
+        yrow.addWidget(self.ax_x, 1)
         self.ax_panel = QtWidgets.QComboBox(); self.ax_panel.setToolTip('Which panel the Y slider sets')
         self.ax_panel.currentIndexChanged.connect(lambda *_: self._axes_from_plot())
         self.ax_panel.setVisible(False)
@@ -526,8 +599,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.peak_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         tl.addWidget(self.peak_table)
         vs.addWidget(tw)
-        vs.setSizes([560, 220])
-        v.addWidget(vs, 1)
+        vs.setSizes([620, 200])
+        hs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); hs.setChildrenCollapsible(False)
+        hs.addWidget(vs); hs.addWidget(side)
+        hs.setStretchFactor(0, 1); hs.setStretchFactor(1, 0)
+        hs.setSizes([900, 280])
+        v.addWidget(hs, 1)
         return page
 
     def _kinetics_tab(self):
@@ -928,10 +1005,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if len(t.entries) != 1:
                 return
             t = t.entries[0]
-        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.colors[id(t)]), self, f'Colour of {t.label}')
-        if c.isValid():
-            self.colors[id(t)] = c.name()
-            self._refresh_swatches(); self.redraw()
+        self.colour_selected(t)
 
     def _refresh_swatches(self):
         for ch in self._leaves():
@@ -947,6 +1021,7 @@ class MainWindow(QtWidgets.QMainWindow):
         it = self.tree.itemAt(pos)
         t = it.data(0, ROLE_TRACE) if it is not None else None
         if isinstance(t, cary_reader.Trace):
+            m.addAction('Colour…', lambda t=t: self.colour_selected(t))
             m.addAction('Use as reference spectrum (Subtract)', lambda t=t: self.set_reference(t))
             m.addAction('Bands of this spectrum…', lambda t=t: self.open_bands(t))
         m.addAction('Close the selected files', self.close_selected)
@@ -1228,9 +1303,10 @@ class MainWindow(QtWidgets.QMainWindow):
         look = self._paper_look(data) if paper else {}
         if paper:
             label_peaks = False                             # a journal figure: the bands are named in the text
+        scheme = {} if paper else self._scheme_colours(data)
         for i, (t, x, y) in enumerate(data):
             off = i * step
-            col = look.get(id(t), (self.colors.get(id(t), COLORS[0]),))[0]
+            col = look.get(id(t), (scheme.get(id(t), self.colors.get(id(t), COLORS[0])),))[0]
             lines.append((x, y + off, col, t.label))
             inside.append(y[(x >= lo) & (x <= hi) & np.isfinite(y)] + off)
             every.append(y[np.isfinite(y)] + off)
@@ -1266,10 +1342,11 @@ class MainWindow(QtWidgets.QMainWindow):
         many = len(lines) > MANY_LINES                      # hundreds of scans (a kinetics run): one collection
         if many:
             ax.add_collection(LineCollection([np.column_stack([x, y]) for x, y, _c, _l in lines],
-                                             colors=[c for *_xy, c, _l in lines], linewidths=0.9), autolim=False)
+                                             colors=[c for *_xy, c, _l in lines],
+                                             linewidths=0.7 * self.line_w.value()), autolim=False)
         else:
             for (x, y, col, label), (t, _x, _y) in zip(lines, data):
-                lw, z = look.get(id(t), (None, 1.3, 2))[1:]
+                lw, z = look.get(id(t), (None, self.line_w.value(), 2))[1:]
                 ax.plot(x, y, color=col, lw=lw, label=label, zorder=z)
         # the y scale from the data drawn (a derivative: from the peak range, not the spikes at the cutoff edge)
         vals = np.concatenate(inside if opts.deriv else every) if lines else np.array([])
@@ -1360,13 +1437,19 @@ class MainWindow(QtWidgets.QMainWindow):
         """Each plot's height / width, or None to fill the plot area."""
         key = self.aspect_group.checkedAction().data()
         if key == 'auto':
-            return PAPER_ASPECT if self.paper() else None
+            return PAPER_ASPECT if self.paper() else ORIGIN_ASPECT
         if key == 'fill':
             return None
         return self._custom_aspect if key == 'custom' else float(key)
 
     def _set_custom_text(self):
         self.aspect_acts['custom'].setText(f'Custom… ({self._custom_aspect:g})')
+        if hasattr(self, 'aspect_combo'):
+            self.aspect_combo.setItemText(self.aspect_combo.findData('custom'), f'Custom… ({self._custom_aspect:g})')
+
+    def _sync_aspect_combo(self):
+        if hasattr(self, 'aspect_combo'):
+            self.aspect_combo.setCurrentIndex(self.aspect_combo.findData(self.aspect_group.checkedAction().data()))
 
     def set_aspect(self, key, value=None):
         """View > Plot proportions; 'custom' asks for the height / width (value: given instead, e.g. by a test)."""
@@ -1379,6 +1462,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     self.redraw(); return
             self._custom_aspect = float(value); self._set_custom_text()
         self.aspect_acts[key].setChecked(True)
+        self._sync_aspect_combo()
         theme.settings().setValue('plot_aspect', str(self._custom_aspect) if key == 'custom' else key)
         self.redraw()
 
@@ -1410,6 +1494,45 @@ class MainWindow(QtWidgets.QMainWindow):
                     g = 0.75 * (1 - j / max(n - 2, 1))  # share of the background: light (early) to full (late)
                     out[id(t)] = (matplotlib_colors.to_hex(fg + (bg - fg) * g), 0.6 if n > 8 else 0.9, 2)
         return out
+
+    def _scheme_colours(self, data):
+        """{id(trace): colour} from Lines & colours > Colours: a gradient (or distinct colours) over the spectra of
+        this plot in series order; {} for each its own colour."""
+        key = self.col_map.currentData()
+        if key == 'own' or not data:
+            return {}
+        import matplotlib
+        order = [t for t, _x, _y in self._in_series_order(data)]
+        if self.col_rev.isChecked():
+            order = order[::-1]
+        cmap = matplotlib.colormaps[key]
+        n = len(order)
+        out = {}
+        for j, t in enumerate(order):
+            if key in ('tab10', 'Dark2'):
+                c = cmap(j % cmap.N)
+            else:                                           # the pale end of a one-colour map is left out
+                lo = 0.25 if key in ('Greys', 'Blues', 'Reds', 'Purples', 'Greens', 'Oranges') else 0.0
+                c = cmap(lo + (1 - lo) * (j / max(n - 1, 1)) * (0.95 if lo else 1.0))
+            out[id(t)] = matplotlib_colors.to_hex(c)
+        return out
+
+    def colour_selected(self, t=None):
+        """A colour dialog for spectrum t, else the one selected in the list."""
+        if t is None:
+            it = self.tree.currentItem()
+            t = it.data(0, ROLE_TRACE) if it is not None else None
+            if isinstance(t, (cary_reader.CaryFile, cary_reader.TableFile)) and len(t.entries) == 1:
+                t = t.entries[0]
+        if t is None or isinstance(t, Branch) or id(t) not in self.colors:
+            self.statusBar().showMessage('Select a spectrum in the list first', 5000)
+            return
+        c = QtWidgets.QColorDialog.getColor(QtGui.QColor(self.colors[id(t)]), self, f'Colour of {t.label}')
+        if c.isValid():
+            self.colors[id(t)] = c.name()
+            if self.col_map.currentData() != 'own':         # an own colour shows only with "each its own"
+                self.col_map.setCurrentIndex(0)
+            self._refresh_swatches(); self.redraw()
 
     def _trend_arrows(self, ax, data, lo, hi):
         """Paper style: per series (3 spectra or more, in series order) an arrow above the band that rises most
@@ -1970,7 +2093,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit')
+                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_eps', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit',
+                'col_map', 'col_rev', 'line_w')
 
     def _load_settings(self):
         s = theme.settings()
@@ -2104,7 +2228,13 @@ the figure editor): open axes, ticks out, no grid, Arial in figures; a time seri
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
 the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
 wavelengths with data (no masked cutoff region). "As concentration" offers ε of HaloBeet (58 000) and HBt at pH 7 (27 000 M⁻¹cm⁻¹, 1 cm).
-<br><br><b>Plot proportions</b> (View menu): the Spectra and Kinetics plots fill
+<br><br><b>Spectra tab layout</b>: the plot with the Abs range slider on its left and
+the wavelength slider below; the settings on the right in fold-up sections (Display, Lines &amp; colours, Peaks,
+Baseline &amp; subtract, Normalise, Smoothing &amp; derivative - click a title to open or close it; drag the bar
+between plot and settings to resize). <b>Lines &amp; colours</b>: each spectrum its own colour (double-click it in
+the list, right-click &gt; Colour…, or the button), or a gradient / distinct colours over each plot's spectra in
+series order; Reverse; line width.
+<br><br><b>Plot proportions</b> (View menu, or Plot shape): the Spectra and Kinetics plots fill
 their area, or keep a shape - like the paper (0.84), 4:3, 3:2, 16:9, square, or a height / width you type (Custom…);
 the figure editor and the report use it too.
 <br><br><b>Language</b>: View &gt; Language &gt; Português for the interface in Portuguese (plots, messages and this help

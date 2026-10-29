@@ -149,7 +149,9 @@ Using it
     bands that change most from the first spectrum to the last; kinetics as markers with red fits; d2 axis inverted.
   Kinetics: time in min / h / s; epsilon presets HaloBeet 58000 and HBt (pH 7) 27000 M-1 cm-1 (1 cm) - EPS_PRESETS
     in spectra_viewer.py.
-  Plot proportions (View menu): fill the area, or height / width 0.84 (paper), 0.75, 0.67, 0.56, 1, or typed
+  Spectra tab: Abs slider vertical on the left of the plot, settings in fold-up sections on the right (Section in
+    spectra_viewer.py; open/closed remembered as panel/<title>). Lines & colours: COLOR_SCHEMES gradients, line width.
+  Plot proportions (View menu): Automatic = Origin 0.81 (paper style 0.84); fill the area, or height / width 0.84 (paper), 0.75, 0.67, 0.56, 1, or typed
     (Custom...) - matplotlib set_box_aspect on each panel; saved as plot_aspect in the settings.
   Language: View > Language > Portugues (i18n.py: a dictionary over the widgets; plots and messages stay English).
 

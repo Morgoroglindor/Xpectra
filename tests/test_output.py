@@ -121,7 +121,15 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     w.paper_act.setChecked(False); w.redraw_now()
     assert w.spec_plot.ax.get_box_aspect() == pytest.approx(0.81)                    # a chosen shape stays without paper style
     w.set_aspect('fill'); w.redraw_now(); assert w.spec_plot.ax.get_box_aspect() is None
-    w.set_aspect('auto'); w.redraw_now(); assert w.spec_plot.ax.get_box_aspect() is None
+    w.set_aspect('auto'); w.redraw_now()
+    assert w.spec_plot.ax.get_box_aspect() == pytest.approx(spectra_viewer.ORIGIN_ASPECT)   # Origin's shape by default
+    assert w.aspect_combo.currentData() == 'auto'
+    w.col_map.setCurrentIndex(w.col_map.findData('Blues')); w.line_w.setValue(2.5); w.redraw_now()
+    lines = [ln for ln in w.spec_plot.ax.lines if not ln.get_label().startswith('_')]
+    assert len({ln.get_color() for ln in lines}) == len(lines) and lines[0].get_linewidth() == 2.5
+    w.col_map.setCurrentIndex(0); w.line_w.setValue(1.3)
+    lo, hi = w.ax_y.slider.values()                                                 # the vertical Abs slider: high on top
+    assert w.ax_y.slider.vertical and w.ax_y.slider._x(hi) < w.ax_y.slider._x(lo)
     w.paper_act.setChecked(True); w.redraw_now()
     assert sorted(w._trends) == [(pytest.approx(450, abs=3), 'down'), (pytest.approx(550, abs=3), 'up')]
     assert not w.spec_plot.ax.spines['top'].get_visible() and not w.spec_plot.ax.spines['right'].get_visible()

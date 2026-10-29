@@ -12,6 +12,18 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Lines && colours': 'Linhas e cores', 'Baseline && subtract': 'Linha de base e subtração',
+    'Smoothing && derivative': 'Suavização e derivada',
+    'Lines & colours': 'Linhas e cores', 'Peaks': 'Picos', 'Baseline & subtract': 'Linha de base e subtração',
+    'Normalise': 'Normalizar', 'Smoothing & derivative': 'Suavização e derivada', 'Plot shape': 'Formato do gráfico',
+    'Colours': 'Cores', 'Reverse': 'Inverter', 'Line width': 'Espessura da linha',
+    'Colour of the selected spectrum…': 'Cor do espectro selecionado…', 'Colour…': 'Cor…', 'Each its own': 'Cada um a sua',
+    'Gradient · blue → red': 'Gradiente · azul → vermelho', 'Gradient · rainbow': 'Gradiente · arco-íris',
+    'Shades of blue': 'Tons de azul', 'Shades of red': 'Tons de vermelho', 'Shades of purple': 'Tons de roxo',
+    'Shades of grey': 'Tons de cinza', 'Distinct colours': 'Cores distintas', 'Stack spacing': 'Espaçamento',
+    'Search in': 'Buscar em', 'Window': 'Janela', 'Order': 'Ordem', 'By': 'Por',
+    'Like Origin (height 0.81 × width)': 'Como o Origin (altura 0,81 × largura)',
+    'Automatic (Origin 0.81; paper style 0.84)': 'Automático (Origin 0,81; estilo artigo 0,84)',
     'Plot &proportions': '&Proporções do gráfico', 'Automatic (fill; paper style 0.84)': 'Automático (preencher; estilo artigo 0,84)',
     'Fill the plot area': 'Preencher a área do gráfico', 'Like the paper (height 0.84 × width)': 'Como o artigo (altura 0,84 × largura)',
     'Square': 'Quadrado',

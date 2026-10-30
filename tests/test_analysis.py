@@ -223,3 +223,64 @@ def test_pka_with_three_and_four_steps():
     assert r4.ok and r4.r2 > 0.999
     assert np.allclose(fitting._pka_n(1)(pH, 0.2, 0.8, 7.0), fitting._pka(pH, 0.2, 0.8, 7.0, 1.0))
     assert fitting.pka_count('pka3') == 3 and fitting.pka_count('exp1') == 0
+
+
+def test_consecutive_custom_equation_band_and_comparison():
+    t = np.linspace(0, 20, 80)
+    y = fitting._consecutive(t, 0.1, 0.9, 0.3, 0.8, 0.1) + np.random.default_rng(2).normal(0, 0.003, len(t))
+    r = fitting.fit('abc', t, y, x_unit='h')
+    assert r.ok and r.r2 > 0.998
+    assert sorted((round(r.params['k1'][0], 1), round(r.params['k2'][0], 1))) == [0.1, 0.8]
+    w = r.band(t)
+    assert w is not None and np.all(w >= 0) and w.mean() < 0.01
+    table = fitting.compare(fitting.TIME_MODELS, t, y, x_unit='h')
+    assert table[0][0] == 'abc' and table[0][3] == 0 and abs(sum(o[4] for o in table if o[4] == o[4]) - 1) < 1e-9
+    key = fitting.register_custom('a*exp(-k*x)+c ; k=0.2')
+    assert fitting.MODELS[key][3] == ('a', 'k', 'c')
+    r = fitting.fit(key, t, 2 * np.exp(-0.3 * t) + 0.5)
+    assert r.ok and abs(r.params['k'][0] - 0.3) < 1e-4 and r.curve(t).shape == t.shape
+    k2 = fitting.register_custom('A / (1 + (x / b)^2)')
+    assert fitting.fit(k2, t, 1.5 / (1 + (t / 4) ** 2)).r2 > 0.9999
+    for bad in ('', 'a*b', '__import__("os")', 'a.b*x', 'open(x)', 'a*x;k', 'a*x + "s"'):
+        if bad == 'a*x;k':                                     # a start without "=" is simply ignored
+            continue
+        with pytest.raises(ValueError):
+            fitting.register_custom(bad)
+    o = fitting.rate_order([25, 50, 100], [0.1, 0.2, 0.4])
+    assert abs(o['order'][0] - 1) < 1e-9 and abs(o['k2'][0] - 0.004) < 1e-9
+
+
+def test_blank_and_dilution_flow_through_processing():
+    import cary_reader
+    import spectra
+    x = np.linspace(300, 700, 401)
+    t = cary_reader.Trace('s', x, 0.5 + 0.1 * np.exp(-((x - 500) / 30) ** 2))
+    b = cary_reader.Trace('blank', x, np.full_like(x, 0.5))
+    opts = spectra.Options(mask_over=False)
+    assert np.isclose(np.nanmax(spectra.processed(t, opts)[1]), 0.6)
+    t.blank = b
+    assert np.isclose(np.nanmax(spectra.processed(t, opts)[1]), 0.1)
+    t.factor = 2.0
+    assert np.isclose(np.nanmax(spectra.processed(t, opts)[1]), 0.2)
+
+
+def test_generic_text_and_excel_tables(tmp_path):
+    import cary_reader
+    import openpyxl
+    p = tmp_path / 'origin.dat'
+    p.write_text('Wavelength\tSample A\tSample B\nnm\tAbs\tAbs\n\tcomment\tcomment\n' +
+                 ''.join(f'{w}\t{w / 1000}\t{w / 2000}\n' for w in range(400, 420)), encoding='utf-8')
+    f = cary_reader.read(str(p))
+    assert [t.name for t in f.traces] == ['Sample A (Abs)', 'Sample B (Abs)'] and len(f.traces[0].x) == 20
+    p = tmp_path / 'plain.txt'
+    p.write_text(''.join(f'{w} {w / 1000}\n' for w in range(400, 420)), encoding='utf-8')
+    assert cary_reader.read(str(p)).traces[0].y[0] == 0.4
+    p = tmp_path / 'time.txt'
+    p.write_text(''.join(f'{t}\t{t * 2}\n' for t in range(0, 10)), encoding='utf-8')
+    assert isinstance(cary_reader.read(str(p)), cary_reader.TableFile)
+    wb = openpyxl.Workbook(); ws = wb.active
+    ws.append(['wavelength_nm', 'run 1'])
+    for w in range(400, 420):
+        ws.append([w, w / 1000])
+    wb.save(tmp_path / 'b.xlsx')
+    assert cary_reader.read(str(tmp_path / 'b.xlsx')).traces[0].name == 'run 1'

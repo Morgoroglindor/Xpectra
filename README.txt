@@ -153,6 +153,14 @@ Using it
     spectra_viewer.py; open/closed remembered as panel/<title>). Lines & colours: COLOR_SCHEMES gradients, line width.
   Analysis tab (0.8.0, was Kinetics): settings in fold-up sections on the right; WavelengthTable (lambda + epsilon per
     row, saved in sessions and as options/k_wl_rows); its own Plot shape (k_aspect, k_custom_aspect).
+  graph_tools.py (0.9.0, Origin-style tools): GraphTools mixed into MainWindow - finish_plot() after each Spectra /
+    Analysis drawing (axis_opts, legend_names, annots); Plot details (curve), AxisDialog, LegendDialog, annotations
+    (plain dicts, drawn by draw_annotations, moved through PlotCanvas.on_grab / on_release), styles (settings "styles",
+    JSON), undo (note_state after each redraw: JSON snapshots). CompareDialog (fitting.compare, AICc), RateDialog
+    (fitting.rate_order), IntegrateDialog, MathDialog, DilutionDialog (trace.factor), run_batch / BatchDialog,
+    WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
+    fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
+    _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
   pKa fits: one "pKa" model in the fit bar with a number of pKa 1-4 (fitting.PKA_MODELS: pka, pka2, pka3, pka4 -
     the 3 and 4 as _pka_n, n + 1 form levels and n pKa, several starting spreads); whole-spectrum pKa up to 4.
   Text & axes: font (FontBox), sizes, frame, ticks, minor ticks, grid, decimal comma (CommaFormatter) - text_axes()

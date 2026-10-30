@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv')   # what the viewer offers to open
+EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx')   # what the viewer opens
 BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw')
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
@@ -196,7 +196,17 @@ def read(path):
     """Read a .DSW / .BSW file, a Cary .csv export or a plain CSV table (CaryFile, or TableFile for a kinetics table).
     Raises ValueError when the file is none of these."""
     ext = os.path.splitext(path)[1].lower()
-    if ext == '.csv':
+    if ext == '.xlsx':
+        table = read_excel(path)
+        if isinstance(table, TableFile):
+            return table
+        traces = table
+    elif ext in ('.txt', '.dat'):
+        table = read_table(path)
+        if isinstance(table, TableFile):
+            return table
+        traces = table
+    elif ext == '.csv':
         try:
             traces = read_csv(path)
         except ValueError:
@@ -434,14 +444,66 @@ def read_table(path):
     lines = [l for l in text.splitlines() if l.strip()]
     if len(lines) < 3:
         raise ValueError('Not a table: fewer than two rows of numbers')
-    sep = max((';', '\t', ','), key=lambda c: lines[0].count(c))
-    comma = sep != ','
-    rows = list(csv.reader(lines, delimiter=sep))
-    head = [h.strip() for h in rows[0]]
+    probe = lines[min(len(lines) - 1, 3)]                   # (a row of numbers: a header may have fewer separators)
+    sep = max((';', '\t', ','), key=lambda c: lines[0].count(c) + probe.count(c))
+    if not any(c in probe for c in ';\t,'):                  # columns separated by spaces
+        rows = [l.split() for l in lines]
+        comma = False
+    else:
+        comma = sep != ','
+        rows = list(csv.reader(lines, delimiter=sep))
+    return _table_rows(rows, comma, path, lines)
+
+
+def read_excel(path):
+    """The first sheet with numbers of an .xlsx file: the same layouts as read_table (x in the first column)."""
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            rows = [['' if c is None else c for c in r] for r in ws.iter_rows(values_only=True)]
+            rows = [[str(c) if not isinstance(c, str) else c for c in r] for r in rows if any(c != '' for c in r)]
+            if len(rows) >= 2:
+                try:
+                    return _table_rows(rows, False, path, [','.join(r) for r in rows[:200]])
+                except ValueError:
+                    continue
+    finally:
+        wb.close()
+    raise ValueError('No sheet with a column of x and columns of numbers')
+
+
+def _is_number(s, comma):
+    try:
+        _number(s, comma)
+        return True
+    except ValueError:
+        return False
+
+
+def _table_rows(rows, comma, path, lines):
+    """Rows of text cells -> TableFile (time in the first column) or a Trace per column (wavelength in the first).
+    Several header rows are accepted, as Origin writes (long name, units, comments): the first is the names, the units
+    are added to them. Without any header, a first column that looks like wavelengths (over 100, in steps) is taken as
+    wavelength, one that starts near 0 as minutes."""
+    start = next((i for i, r in enumerate(rows)
+                  if len(r) >= 2 and all(_is_number(c, comma) for c in r[:2] if c.strip()) and r[0].strip()), None)
+    if start is None:
+        raise ValueError('Not a Cary file or a table with a header and numeric columns')
+    n_cols = max(len(rows[start]), 2)
+    if start:
+        head = [h.strip() for h in rows[0]]
+        if start >= 2:                                      # units in the second header row
+            units = rows[1]
+            head = [f'{h} ({units[k].strip()})' if k < len(units) and units[k].strip() and units[k].strip() not in h else h
+                    for k, h in enumerate(head)]
+    else:
+        v = _number(rows[0][0], comma)
+        head = ['wavelength (nm)' if v > 100 else 'time (min)'] + [f'column {k}' for k in range(1, n_cols)]
     while head and not head[-1]:
         head.pop()
     data = []
-    for r in rows[1:]:
+    for r in rows[start:]:
         try:
             data.append([_number(c, comma) if c.strip() else np.nan for c in r[:len(head)]])
         except ValueError:

@@ -109,7 +109,8 @@ def _finish(fig, font, line, grid, paper=False):
             except (TypeError, AttributeError):
                 pass
         for t in ax.texts:
-            t.set_fontsize(small)
+            if t.get_gid() != 'annot':                      # an annotation keeps the size given to it
+                t.set_fontsize(small)
         leg = ax.get_legend()
         if leg is not None:
             for t in leg.get_texts():

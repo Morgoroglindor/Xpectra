@@ -1,0 +1,248 @@
+"""The Origin-style tools: plot details, axes, legend, annotations, Abs + Ex + Em, derivative panel, blanks, dilution,
+math, integrate, batch, worksheet, styles, undo, comparison and rate dialogs, sessions of all of it."""
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from conftest import spectrum
+
+
+@pytest.fixture(scope='module')
+def app():
+    from PyQt6 import QtWidgets
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+def _run(dsw_file, n=9):
+    import spectra_viewer
+    x = np.linspace(800.07, 199.95, 601)
+    paths = [dsw_file(f'hyd_t{m}min.DSW', [('s', x, 0.6 * np.exp(-m / 60) * np.exp(-((x - 450) / 25) ** 2) + 0.05,
+                                            '9/21/2026 10:00:00 AM')]) for m in range(0, 30 * n, 30)]
+    return spectra_viewer.MainWindow(paths)
+
+
+def _lines(ax):
+    return [ln for ln in ax.lines if not ln.get_label().startswith('_')]
+
+
+def _event(c, panel, x, y, button=1):
+    px, py = c.panels[panel].transData.transform((x, y))
+    return SimpleNamespace(x=px, y=py, xdata=x, ydata=y, button=button)
+
+
+def test_axes_legend_details_and_fill(app, dsw_file):
+    import graph_tools
+    w = _run(dsw_file)
+    w.redraw_now()
+    c = w.spec_plot
+    d = graph_tools.AxisDialog(w, 'spectra', c)
+    d.title.setText('My title'); d.xt.setText('λ / nm'); d.yt.setText('A'); d.xs.setText('100'); d.logy.setChecked(False)
+    d.x0.setText('300'); d.x1.setText('600'); d.revx.setChecked(True); d.apply(); w.redraw_now()
+    ax = c.ax
+    assert ax.get_xlabel() == 'λ / nm' and ax.get_ylabel() == 'A' and ax.get_title() == 'My title'
+    assert ax.xaxis_inverted() and abs(ax.get_xticks()[1] - ax.get_xticks()[0]) == 100
+    w.axis_opts['spectra'].pop('revx'); w.redraw_now()
+    t = w.all_traces()[0]
+    d = graph_tools.PlotDetailsDialog(w, [t])
+    d.ls.setCurrentIndex(d.ls.findData('--')); d.lw.setValue(3); d.marker.setCurrentIndex(d.marker.findData('o'))
+    d.fill.setChecked(True); d.name.setText('pH 7.4'); d.colour.colour = '#AA00CC'; d.apply(); w.redraw_now()
+    ln = _lines(c.ax)[0]
+    assert ln.get_linestyle() == '--' and ln.get_linewidth() == 3 and ln.get_marker() == 'o' and ln.get_color().lower() == '#aa00cc'
+    assert len(c.ax.collections) >= 1
+    assert 'pH 7.4' in [x.get_text() for x in c.ax.get_legend().get_texts()]
+    labels = [x.get_label() for x in _lines(c.ax)]
+    d = graph_tools.LegendDialog(w, 'spectra', labels)
+    d.place.setCurrentIndex(d.place.findData('lower left')); d.frame.setChecked(False); d.apply(); w.redraw_now()
+    assert not c.ax.get_legend().get_frame_on()
+    w.close()
+
+
+def test_annotations_add_move_edit_and_in_figure(app, dsw_file, tmp_path):
+    import figure_dialog
+    import matplotlib.pyplot as plt
+    w = _run(dsw_file)
+    w.redraw_now()
+    c = w.spec_plot
+    a = {'kind': 'vline', 'panel': 0, 'x': 450.0, 'y': 0.3, 'text': '450 nm', 'size': 11}
+    txt = {'kind': 'text', 'panel': 0, 'x': 600.0, 'y': 0.3, 'text': 'hello', 'size': 14, 'color': '#112233'}
+    w.annots['spectra'] += [a, txt]
+    w._arrow_from = ('spectra', 0, 300.0, 0.2)
+    assert w._arrow_end('spectra', 0, 400.0, 0.4) is True and w._arrow_end('spectra', 0, 1, 1) is False
+    pic = tmp_path / 'vial.png'
+    plt.imsave(pic, np.random.default_rng(0).random((20, 10, 3)))
+    w.annots['spectra'].append({'kind': 'image', 'panel': 0, 'x': 0.1, 'y': 0.5, 'w': 0.2, 'path': str(pic)})
+    w.redraw_now()
+    ax = c.ax
+    t = [x for x in ax.texts if x.get_text() == 'hello'][0]
+    assert t.get_color() == '#112233' and t.get_fontsize() == 14                 # keeps its own size
+    assert any(i.get_gid() == 'annot_image' for i in ax.child_axes)
+    assert any(x.get_text() == '450 nm' for x in ax.texts)
+    # drag the text: moves; a press elsewhere is not taken
+    assert w._grab('spectra', c, 0, _event(c, 0, 600, 0.3)) is True
+    e = _event(c, 0, 620, 0.35); w._release('spectra', c, 0, e)
+    assert txt['x'] == pytest.approx(620) and txt['y'] == pytest.approx(0.35)
+    w.redraw_now()
+    assert w._grab('spectra', c, 0, _event(c, 0, 250, 0.01)) is False
+    fig = figure_dialog.render(w, ['spectra'], 90, 70)
+    assert any(x.get_text() == 'hello' and x.get_fontsize() == 14 for a_ in fig.get_axes() for x in a_.texts)
+    w.close()
+
+
+def test_abs_ex_em_overlay_and_derivative_panel(app, dsw_file, fbsw_file):
+    import spectra_viewer
+    x, y = spectrum(peak=450, height=0.9)
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file()])
+    w.layout_mode.setCurrentIndex(3); w.redraw_now()
+    ax = w.spec_plot.ax
+    assert len(w.spec_plot.panels) == 1 and ax.get_ylabel() == 'Normalised signal'
+    assert max(np.nanmax(ln.get_ydata()) for ln in _lines(ax)) == pytest.approx(1, abs=0.01)
+    w.close()
+    w = spectra_viewer.MainWindow([dsw_file('b.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')])])
+    w.d2_panel.setChecked(True); w.redraw_now()
+    c = w.spec_plot
+    assert len(c.panels) == 2 and 'd²' in c.panels[1].get_ylabel() and c.panels[1].get_legend() is None
+    assert c.panels[1].get_box_aspect() == pytest.approx(0.81 * 2 / 3)
+    w.close()
+
+
+def test_blank_dilution_math_integrate_worksheet(app, dsw_file, tmp_path):
+    import graph_tools
+    import spectra_viewer
+    w = _run(dsw_file, 4)
+    traces = w.all_traces()
+    h0 = np.nanmax(w.spec_plot.ax.lines[0].get_ydata()) if w.spec_plot.ax.lines else None
+    w.redraw_now()
+    h0 = np.nanmax(_lines(w.spec_plot.ax)[0].get_ydata())
+    w.use_as_blank(traces[-1]); w.redraw_now()
+    assert traces[-1].__dict__.get('blank') is None and traces[0].blank is traces[-1]
+    assert np.nanmax(_lines(w.spec_plot.ax)[0].get_ydata()) < h0
+    w.clear_blanks()
+    d = graph_tools.DilutionDialog(w)
+    d.v0.setValue(1000); d.table.item(0, 1).setText('1000'); d.apply(); w.redraw_now()
+    assert traces[0].factor == 2 and np.nanmax(_lines(w.spec_plot.ax)[0].get_ydata()) == pytest.approx(2 * h0, rel=0.01)
+    d = graph_tools.DilutionDialog(w); d.clear()
+    new = graph_tools.calculate_spectra('mean', traces[:3], w.options())
+    assert len(new) == 1 and new[0].y_sd.shape == new[0].y.shape
+    with pytest.raises(ValueError):
+        graph_tools.calculate_spectra('sub', traces[:3], w.options())
+    w.add_calculated(new); w.redraw_now()
+    assert new[0] in w.all_traces()
+    assert len(w.spec_plot.ax.collections) >= 1                                 # the SD band
+    d = graph_tools.IntegrateDialog(traces, w.options(), 350, 550)
+    rows = d.results()
+    assert rows[0][1] == pytest.approx(0.6 * 25 * np.sqrt(np.pi) + 0.052 * 200, rel=0.03) and rows[0][3] == pytest.approx(450, abs=1)
+    d.base.setCurrentIndex(1); assert d.results()[0][1] == pytest.approx(0.6 * 25 * np.sqrt(np.pi), rel=0.03)
+    header, table, units = w.worksheet_table()
+    assert header[0].startswith('Wavelength') and len(table[0]) == len(header) and units[0] == 'nm'
+    p = tmp_path / 'o.dat'
+    graph_tools.write_origin(str(p), header, units, [''] * len(header), table[:5])
+    lines = p.read_text(encoding='utf-8').splitlines()
+    assert lines[1].startswith('nm') and len(lines) == 8
+    w.copy_graph()
+    assert not spectra_viewer.QtWidgets.QApplication.clipboard().image().isNull()
+    w.close()
+
+
+def test_batch_and_new_formats_open(app, dsw_file, tmp_path):
+    import graph_tools
+    import spectra
+    w = _run(dsw_file, 6)
+    w.k_wls.setValue([[450, None]])
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit)
+    paths = [f.path for f in w.files]
+    head, rows, fh, fr, errors = graph_tools.run_batch(paths, w.options(), [450.0], 'name', '', 0, (300, 700),
+                                                       (True, 'exp1', None, None))
+    assert len(rows) == 6 and rows[0][3] == pytest.approx(450, abs=1) and errors == []
+    d = graph_tools.BatchDialog(w)
+    d.folder.setText(str(tmp_path)); d.run()
+    assert d.t_spec.rowCount() == 6
+    p = tmp_path / 'out.xlsx'
+    from PyQt6 import QtWidgets
+    orig = QtWidgets.QFileDialog.getSaveFileName
+    QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(p), ''))
+    try:
+        d.save()
+    finally:
+        QtWidgets.QFileDialog.getSaveFileName = orig
+    assert p.stat().st_size > 1000
+    txt = tmp_path / 'spec.txt'
+    txt.write_text('wavelength_nm\tmine\n' + ''.join(f'{v}\t{v / 1000}\n' for v in range(400, 430)), encoding='utf-8')
+    w.open_paths([str(txt)]); w.redraw_now()
+    assert any(t.name == 'mine' for t in w.all_traces())
+    assert spectra.series_names(w.all_traces())
+    w.close()
+
+
+def test_styles_undo_and_text_section_moves(app, dsw_file):
+    w = _run(dsw_file, 4)
+    w.redraw_now()
+    w.apply_style('Origin'); w.redraw_now()
+    assert w.font_tick.value() == 12 and w.minor_on.isChecked() and w.frame.currentData() == 'box'
+    w.font_tick.setValue(17); w.store_style('mine'); w.font_tick.setValue(9)
+    w.style_box.setCurrentIndex(w.style_box.findData('mine')); w.apply_style('mine')
+    assert w.font_tick.value() == 17
+    w.style_box.setCurrentIndex(w.style_box.findData('mine')); w.delete_style()
+    assert w.style_box.findData('mine') < 0
+    # undo: a colour, a setting and an annotation, then redo
+    w.redraw_now()
+    t = w.all_traces()[0]
+    before = w.colors[id(t)]
+    w.colors[id(t)] = '#010203'; w.redraw_now()
+    w.line_w.setValue(3.3); w.redraw_now()
+    w.annots['spectra'].append({'kind': 'text', 'panel': 0, 'x': 400.0, 'y': 0.2, 'text': 'x'}); w.redraw_now()
+    w.undo(); assert w.annots['spectra'] == []
+    w.undo(); assert w.line_w.value() != 3.3
+    w.undo(); assert w.colors[id(t)] == before
+    w.redo(); assert w.colors[id(t)] == '#010203'
+    w.redo(); assert w.line_w.value() == 3.3
+    # Text & axes follows the tab
+    w.tabs.setCurrentIndex(1); w.redraw_now()
+    assert w.text_section.parent() is w._text_away.parentWidget()
+    w.tabs.setCurrentIndex(0)
+    assert w.text_section.parent() is w._text_home[0].parentWidget()
+    w.close()
+
+
+def test_compare_rate_band_custom_in_the_window(app, dsw_file):
+    import graph_tools
+    w = _run(dsw_file, 12)
+    w.k_wls.setValue([[450, None]]); w.tabs.setCurrentIndex(1)
+    w.k_band.setChecked(True)
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit); w.redraw_now()
+    assert len(w.kin_plot.ax.collections) >= 1                                   # the band
+    d = graph_tools.CompareDialog(w._kin_series, 'Time (min)', 'min')
+    assert d.table.rowCount() == 6 and d.rows[0][1].ok
+    assert graph_tools.concentration_in('100 Eq, 450 nm') == 100
+    fits = [('25 Eq', w._kin_fits[0][1]), ('50 Eq', w._kin_fits[0][1])]
+    d = graph_tools.RateDialog(fits, 'min')
+    assert 'k₂' in d.results.text()
+    w.k_fit.model.setCurrentIndex(w.k_fit.model.findData('custom'))
+    w.k_fit.custom.setText('a*exp(-k*x)+c ; k=0.01'); w.k_fit._model_changed(); w.redraw_now()
+    assert w.k_fit.state()[1].startswith('custom:') and w._kin_fits[0][1].ok
+    assert w._kin_fits[0][1].params['k'][0] == pytest.approx(1 / 60, rel=0.02)
+    w.k_fit.custom.setText('oops('); w.k_fit._model_changed(); w.redraw_now()
+    assert w.k_fit.settings()[0] is False
+    w.close()
+
+
+def test_session_keeps_the_new_settings(app, dsw_file, tmp_path):
+    import session
+    import spectra_viewer
+    w = _run(dsw_file, 4)
+    w.redraw_now()
+    tr = w.all_traces()
+    w.curve[id(tr[0])] = {'ls': '--', 'fill': True}
+    tr[1].factor = 1.5
+    tr[2].blank = tr[3]
+    w.axis_opts['spectra']['x'] = 'nm!'
+    w.legend_names['spectra'][tr[0].label] = 'first'
+    w.annots['spectra'].append({'kind': 'text', 'panel': 0, 'x': 400.0, 'y': 0.2, 'text': 'kept'})
+    p = str(tmp_path / 's.spvs'); session.save(w, p)
+    json.loads(open(p, encoding='utf-8').read())
+    w2 = spectra_viewer.MainWindow(); assert session.load(w2, p) == []
+    t2 = w2.all_traces()
+    assert w2.curve[id(t2[0])]['ls'] == '--' and t2[1].factor == 1.5 and t2[2].blank is t2[3]
+    assert w2.spec_plot.ax.get_xlabel() == 'nm!' and any(x.get_text() == 'kept' for x in w2.spec_plot.ax.texts)
+    w.close(); w2.close()

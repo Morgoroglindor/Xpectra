@@ -12,6 +12,22 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    '&Edit': '&Editar', '&Graph': '&Gráfico', '&Undo': '&Desfazer', '&Redo': '&Refazer',
+    '&Simple math on spectra…': '&Matemática com espectros…', '&Dilution correction…': 'Correção de &diluição…',
+    'Clear the &blanks of the ticked spectra': 'Limpar os &brancos dos espectros marcados',
+    '&Plot details of the selected spectra…': '&Detalhes do gráfico dos espectros selecionados…',
+    '&Axes and titles…': '&Eixos e títulos…', '&Legend…': '&Legenda…', 'Add a &vertical line…': 'Adicionar linha &vertical…',
+    'Add a &horizontal line…': 'Adicionar linha &horizontal…', 'Add &text…': 'Adicionar &texto…',
+    'Add an a&rrow': 'Adicionar &seta', 'Insert a p&icture…': 'Inserir &imagem…',
+    'Remove all the annotations of this plot': 'Remover todas as anotações deste gráfico',
+    '&Copy the graph': '&Copiar o gráfico', '&Worksheet of this tab…': '&Planilha desta aba…',
+    'Export for &Origin (.dat)…': 'Exportar para o &Origin (.dat)…', 'Save this look as a &style…': 'Salvar esta aparência como &estilo…',
+    'Rate against c&oncentration…': 'Velocidade contra c&oncentração…', 'Compare the fit &models…': 'Comparar os &modelos de ajuste…',
+    '&Integrate the ticked spectra…': '&Integrar os espectros marcados…', 'Batc&h: a whole folder…': 'Em &lote: uma pasta inteira…',
+    'Compare models…': 'Comparar modelos…', 'k vs concentration…': 'k contra concentração…', 'Custom equation': 'Equação própria',
+    '2nd derivative panel below': 'Painel da 2ª derivada abaixo', '95 % confidence band of the fit': 'Banda de confiança de 95 % do ajuste',
+    'Style': 'Estilo', 'Save…': 'Salvar…', 'Delete': 'Excluir', 'Plot details…': 'Detalhes do gráfico…',
+    'Use as the blank of the ticked spectra': 'Usar como branco dos espectros marcados',
     'number of pKa': 'número de pKa', 'all the pKa': 'todos os pKa',
     'Analysis': 'Análise', '&Analysis': '&Análise', 'Wavelengths': 'Comprimentos de onda', 'x axis': 'Eixo x',
     'y axis': 'Eixo y', 'Plot': 'Gráfico', 'Add': 'Adicionar', 'Remove': 'Remover', 'Add the λ cursor': 'Adicionar o cursor λ',

@@ -8,6 +8,7 @@ Models (MODELS): first-order exponential (decay or rise, with or without an offs
 linear (zero order) and titration curves with 1 to 4 pKa for pH series (PKA_MODELS). Starting values come from the data, and the exponential
 rates are searched over the range of x first, so a fit does not need hand-made guesses.
 """
+import ast
 import math
 import warnings
 from dataclasses import dataclass, field
@@ -47,6 +48,16 @@ def _pka2(x, low, mid, high, pKa1, pKa2):
     return (low + mid * a + high * b) / (1 + a + b)
 
 
+def _consecutive(x, yA, yB, yC, k1, k2):
+    """A -> B -> C (first order each): the signal of each form weighted by how much of it there is."""
+    A = np.exp(-k1 * x)
+    if abs(k1 - k2) < 1e-9 * max(abs(k1), abs(k2), 1e-30):
+        B = k1 * x * A
+    else:
+        B = k1 / (k2 - k1) * (A - np.exp(-k2 * x))
+    return yA * A + yB * B + yC * (1 - A - B)
+
+
 def _pka_n(n):
     """A polyprotic acid with n pKa (H_nA ... A): the signal of each of the n + 1 forms (y0 ... yn) weighted by its
     fraction; form j has 10^(j·x − pKa₁ − … − pKaⱼ) relative to the most protonated one."""
@@ -67,6 +78,8 @@ MODELS = {
     'exp2': ('Two exponentials', 'y = A₁·e^(−k₁·x) + A₂·e^(−k₂·x) + C', _exp2, ('A1', 'k1', 'A2', 'k2', 'C')),
     'second': ('Second order', 'y = A / (1 + k·x) + C', _second, ('A', 'k', 'C')),
     'linear': ('Linear (zero order)', 'y = a + b·x', _linear, ('a', 'b')),
+    'abc': ('Consecutive (A → B → C)', 'y = yA·[A] + yB·[B] + yC·[C], with A → B (k₁), B → C (k₂)', _consecutive,
+            ('yA', 'yB', 'yC', 'k1', 'k2')),
     'pka': ('pKa', 'y = low + (high − low) / (1 + 10^(n·(pKa − x)))', _pka, ('low', 'high', 'pKa', 'n')),
     'pka2': ('pKa (2)', 'y = (low + mid·10^(x−pKa₁) + high·10^(2x−pKa₁−pKa₂)) / (1 + 10^(x−pKa₁) + '
              '10^(2x−pKa₁−pKa₂))', _pka2, ('low', 'mid', 'high', 'pKa1', 'pKa2')),
@@ -76,6 +89,67 @@ MODELS = {
              ('y0', 'y1', 'y2', 'y3', 'y4', 'pKa1', 'pKa2', 'pKa3', 'pKa4')),
 }
 PKA_MODELS = {1: 'pka', 2: 'pka2', 3: 'pka3', 4: 'pka4'}   # the number of pKa -> the model (the fit bar shows one "pKa")
+
+
+# ------------------------------------------------------------------------------------------------ a typed equation
+CUSTOM = 'custom:'
+_FUNCS = {'exp': np.exp, 'ln': np.log, 'log': np.log, 'log10': np.log10, 'sqrt': np.sqrt, 'sin': np.sin, 'cos': np.cos,
+          'tan': np.tan, 'tanh': np.tanh, 'abs': np.abs}
+_CONSTS = {'pi': math.pi}
+_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.Name, ast.Load, ast.Constant, ast.Add, ast.Sub, ast.Mult,
+          ast.Div, ast.Pow, ast.USub, ast.UAdd)
+_STARTS = {}                                                # custom key -> {parameter: starting value}
+
+
+def register_custom(text):
+    """A model from a typed equation of x: 'a*exp(-k*x)+c', optionally with starting values after ';': 'k=0.1, a=2'.
+    Only arithmetic and the functions in _FUNCS are accepted (it is parsed, never run as a program). Returns its key;
+    raises ValueError with the reason when it cannot be used."""
+    text = text.strip()
+    key = CUSTOM + text
+    if key in MODELS:
+        return key
+    expr, _, starts = text.partition(';')
+    src = expr.strip().replace('^', '**')
+    if not src:
+        raise ValueError('type an equation, e.g. a*exp(-k*x)+c')
+    try:
+        tree = ast.parse(src, mode='eval')
+    except SyntaxError:
+        raise ValueError(f'cannot read "{expr.strip()}"') from None
+    names = []
+    for node in ast.walk(tree):
+        if not isinstance(node, _NODES):
+            raise ValueError(f'"{type(node).__name__}" is not allowed: only + - * / ^ and functions of x')
+        if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
+            raise ValueError('only numbers are allowed')
+        if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in _FUNCS):
+            raise ValueError(f'unknown function; available: {", ".join(_FUNCS)}')
+    called = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in sorted((n for n in ast.walk(tree) if isinstance(n, ast.Name)), key=lambda n: n.col_offset):
+        if node.id not in ('x', *_CONSTS) and node.id not in called and node.id not in names:
+            names.append(node.id)
+    if 'x' not in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}:
+        raise ValueError('the equation must use x')
+    if not names:
+        raise ValueError('the equation has no parameter to fit')
+    code = compile(tree, '<equation>', 'eval')
+
+    def f(x, *p):
+        x = np.asarray(x, float)
+        v = eval(code, {'__builtins__': {}}, {**_FUNCS, **_CONSTS, 'x': x, **dict(zip(names, p))})  # checked above
+        return np.broadcast_to(np.asarray(v, float), x.shape).astype(float)
+    guess = {}
+    for part in starts.split(','):
+        n, eq, v = part.partition('=')
+        if eq:
+            try:
+                guess[n.strip()] = float(v.replace(' ', ''))
+            except ValueError:
+                raise ValueError(f'cannot read the starting value "{part.strip()}"') from None
+    _STARTS[key] = guess
+    MODELS[key] = (expr.strip(), 'y = ' + expr.strip(), f, tuple(names))
+    return key
 
 
 def pka_count(model):
@@ -93,6 +167,7 @@ class FitResult:
     error: str = ''                                         # why there is no fit ('' when there is one)
     x_unit: str = 'min'
     shared: tuple = ()                                      # parameters fitted in common with other series (global fit)
+    cov: object = None                                      # covariance of the parameters (for the confidence band)
 
     @property
     def ok(self):
@@ -114,10 +189,47 @@ class FitResult:
                 k, ek = p['k' + i]
                 if k > 0:
                     out['t½' + ('₁' if i == '1' else '₂')] = (math.log(2) / k, math.log(2) / k ** 2 * ek)
+        elif self.model == 'abc':
+            for i, sub in (('1', '₁'), ('2', '₂')):
+                k, ek = p['k' + i]
+                if k > 0:
+                    out['t½' + sub] = (math.log(2) / k, math.log(2) / k ** 2 * ek)
         elif self.model == 'second' and p['k'][0] > 0:
             k, ek = p['k']
             out['t½'] = (1 / k, ek / k ** 2)                 # the time to lose half of A
         return out
+
+    @property
+    def n_params(self):
+        return len(self.params)
+
+    def information(self):
+        """(AIC, AICc, BIC) from the residuals (least squares with normal errors): lower is better. AICc needs more
+        points than parameters + 1; NaN otherwise."""
+        n, k = self.n, self.n_params + 1                    # + 1: the error variance
+        if not self.ok or n < 2 or not self.rmse > 0:
+            return math.nan, math.nan, math.nan
+        base = n * math.log(self.rmse ** 2)
+        aic = base + 2 * k
+        aicc = aic + 2 * k * (k + 1) / (n - k - 1) if n - k - 1 > 0 else math.nan
+        return aic, aicc, base + k * math.log(n)
+
+    def band(self, xs, level=0.95):
+        """Half-width of the confidence band of the fitted curve at xs (delta method), or None without a covariance."""
+        if self.cov is None or not np.all(np.isfinite(self.cov)):
+            return None
+        from scipy.stats import t as student
+        f = MODELS[self.model][2]
+        p = np.array([v for v, _e in self.params.values()], float)
+        xs = np.asarray(xs, float)
+        J = np.empty((len(xs), len(p)))
+        for i, v in enumerate(p):
+            h = 1e-6 * (abs(v) or 1.0)
+            a, b = p.copy(), p.copy(); a[i] += h; b[i] -= h
+            J[:, i] = (f(xs, *a) - f(xs, *b)) / (2 * h)
+        var = np.einsum('ij,jk,ik->i', J, self.cov, J)
+        dof = max(self.n - len(p), 1)
+        return student.ppf(0.5 + level / 2, dof) * np.sqrt(np.clip(var, 0, None))
 
     def undetermined(self):
         """Parameters the data do not pin down: an error larger than the value (too many parameters for the data)."""
@@ -142,7 +254,7 @@ class FitResult:
 
 
 def _label(name):
-    return {'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂', 'pKa3': 'pKa₃',
+    return {'yA': 'y_A', 'yB': 'y_B', 'yC': 'y_C', 'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂', 'pKa3': 'pKa₃',
             'pKa4': 'pKa₄', 'y0': 'y₀', 'y1': 'y₁', 'y2': 'y₂', 'y3': 'y₃', 'y4': 'y₄'}.get(name, name)
 
 
@@ -187,6 +299,7 @@ def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min'):
     resid = y - f(x, *p)
     ss = float(np.sum((y - y.mean()) ** 2))
     res.params = {n: (float(v), float(e)) for n, v, e in zip(names, p, err)}
+    res.cov = cov
     res.r2 = 1 - float(np.sum(resid ** 2)) / ss if ss > 0 else math.nan
     res.rmse = float(np.sqrt(np.mean(resid ** 2)))
     return res
@@ -200,6 +313,45 @@ def _fit(model, f, x, y):
     if model == 'linear':
         b, a = np.polyfit(x, y, 1)
         return curve_fit(f, x, y, p0=[a, b], **kw)
+    if model.startswith(CUSTOM):                            # the typed starts, else a spread of sizes: the best fit wins
+        names = MODELS[model][3]
+        given = _STARTS.get(model, {})
+        rng = np.random.default_rng(0)
+        size = max(float(np.max(np.abs(y))), 1e-12)
+        trials = [[given.get(n, 1.0) for n in names]]
+        for _ in range(40):
+            trials.append([given.get(n, float(10 ** rng.uniform(-3, 2)) * rng.choice((1, 1, -1)) * (size if i % 2 else 1))
+                           for i, n in enumerate(names)])
+        best = None
+        for p0 in trials:
+            try:
+                p, cov = curve_fit(f, x, y, p0=p0, **kw)
+            except (RuntimeError, ValueError, FloatingPointError, ZeroDivisionError, OverflowError):
+                continue
+            sse = float(np.sum((y - f(x, *p)) ** 2))
+            if math.isfinite(sse) and np.all(np.isfinite(p)) and (best is None or sse < best[0]):
+                best = (sse, p, cov)
+        if best is None:
+            raise RuntimeError('no start converged')
+        return best[1], best[2]
+    if model == 'abc':                                      # a grid of rates over the range of x
+        best = None
+        rates = np.geomspace(0.3, 30, 7) / span
+        for k1 in rates:
+            for k2 in rates:
+                if abs(k1 - k2) < 1e-12:
+                    continue
+                t1 = float(np.log(k2 / k1) / (k2 - k1))     # B is at its peak here
+                try:
+                    p, cov = curve_fit(f, x, y, p0=[y0, float(np.interp(x[0] + t1, x, y)), y1, k1, k2], **kw)
+                except (RuntimeError, ValueError, FloatingPointError):
+                    continue
+                sse = float(np.sum((y - f(x, *p)) ** 2))
+                if np.all(np.isfinite(p)) and p[3] > 0 and p[4] > 0 and (best is None or sse < best[0]):
+                    best = (sse, p, cov)
+        if best is None:
+            raise RuntimeError('no start converged')
+        return best[1], best[2]
     if model == 'pka':
         lo, hi = y0, y1
         mid = (lo + hi) / 2
@@ -334,6 +486,49 @@ def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
         r.rmse = float(np.sqrt(np.mean(resid_i ** 2)))
         results.append(r)
     return results
+
+
+# ------------------------------------------------------------------------------------------------ comparing models
+TIME_MODELS = ('exp1', 'exp1_0', 'exp2', 'abc', 'second', 'linear')
+PH_MODELS = ('pka', 'pka2', 'pka3', 'pka4', 'linear')
+
+
+def compare(models, x, y, x_lo=None, x_hi=None, x_unit='min'):
+    """Fit each model to one series: [(model, FitResult, AICc, ΔAICc, weight)] best first (those that failed last, with
+    NaN). The weight is the Akaike weight: the share of the evidence for each model among those compared."""
+    rows = []
+    for m in models:
+        r = fit(m, x, y, x_lo, x_hi, x_unit)
+        rows.append((m, r, r.information()[1]))
+    good = [a for _m, _r, a in rows if math.isfinite(a)]
+    low = min(good) if good else math.nan
+    w = {id(row): math.exp(-(row[2] - low) / 2) for row in rows if math.isfinite(row[2])}
+    total = sum(w.values()) or 1.0
+    out = []
+    for row in rows:
+        m, r, a = row
+        out.append((m, r, a, a - low if math.isfinite(a) else math.nan,
+                    w[id(row)] / total if id(row) in w else math.nan))
+    out.sort(key=lambda o: (not math.isfinite(o[2]), o[2] if math.isfinite(o[2]) else 0))
+    return out
+
+
+def rate_order(c, k):
+    """Rates k at concentrations c: the straight line k = kobs0 + k2·c, and the order from log k = log k' + order·log c."""
+    from scipy.stats import linregress
+    c, k = np.asarray(c, float), np.asarray(k, float)
+    m = np.isfinite(c) & np.isfinite(k)
+    if m.sum() < 2:
+        raise ValueError('needs rates at two concentrations or more')
+    ln = linregress(c[m], k[m])
+    out = {'k2': (ln.slope, ln.stderr if m.sum() > 2 else math.nan),
+           'k0': (ln.intercept, ln.intercept_stderr if m.sum() > 2 else math.nan), 'R²': ln.rvalue ** 2}
+    p = m & (c > 0) & (k > 0)
+    if p.sum() >= 2:
+        lg = linregress(np.log10(c[p]), np.log10(k[p]))
+        out['order'] = (lg.slope, lg.stderr if p.sum() > 2 else math.nan)
+        out['log k\''] = lg.intercept
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ rate against temperature

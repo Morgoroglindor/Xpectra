@@ -22,6 +22,7 @@ from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
+import graph_tools
 import i18n
 import cary_reader
 import fitting
@@ -35,8 +36,8 @@ from series_widgets import FitControls, VariablePicker
 from version import __version__
 
 APP_NAME = 'Spectra viewer'
-FILTER = ('Cary UV-vis and fluorescence files, CSV tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
-          '*.fdsw *.FDSW *.csv *.CSV);;Sessions (*.spvs);;All files (*)')
+FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
+          '*.fdsw *.FDSW *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
@@ -287,7 +288,8 @@ def text_axes(c, st):
             a.tick_params(labelsize=st['tick'], direction=st['ticks'], which='both')
             a.xaxis.label.set_size(st['label']); a.yaxis.label.set_size(st['label'])
             for t in a.texts:                               # panel names, peak labels: with the numbers
-                t.set_fontsize(st['tick'] * 0.9)
+                if t.get_gid() != 'annot':
+                    t.set_fontsize(st['tick'] * 0.9)
             if st['minor']:
                 a.minorticks_on()
             else:
@@ -303,7 +305,7 @@ def text_axes(c, st):
         open_ = st['frame'] == 'open'
         ax.spines['top'].set_visible(not open_)
         ax.spines['right'].set_visible(not open_ and twin is None)
-        ax.tick_params(top=not open_, right=not open_ and twin is None, which='both')
+        ax.tick_params(top=False, right=False, which='both')   # ticks left and bottom, also in a full box (as Origin)
         if twin is not None:
             twin.spines['top'].set_visible(not open_)
         if not st['grid']:
@@ -354,7 +356,7 @@ def spin(lo, hi, val, step=1.0, dec=1, suffix='', width=78):
     return s
 
 
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
     _paper_override = None                                  # the figure editor's paper style
 
     def __init__(self, paths=()):
@@ -369,8 +371,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cursor_wl = None                               # the lambda cursor (nm), None = not placed
         self._next_color = 0
         self._building = False
+        self.init_graph()
         self._actions(); self._menu(); self._toolbar(); self._statusbar()
         self._build()
+        self.connect_plots()
         self._set_custom_text(); self._sync_aspect_combo()
         theme.listeners.append(self._retheme)
         self._load_settings()
@@ -482,11 +486,17 @@ class MainWindow(QtWidgets.QMainWindow):
         vm.addAction(A['kinetics']); vm.addAction(A['map'])
         vm.addSeparator()
         i18n.add_menu(self, vm)
+        self.graph_menus()
         am = self.menuBar().addMenu('&Analysis')
         a = am.addAction('&Bands of the selected spectrum…'); a.triggered.connect(lambda: self.open_bands())
         a = am.addAction('&Components (SVD) of the map…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_svd))
         a = am.addAction('&pKa of the map (whole spectrum)…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_pka))
         a = am.addAction('&Arrhenius / Eyring of the analysis fits…'); a.triggered.connect(self.open_arrhenius)
+        a = am.addAction('Rate against c&oncentration…'); a.triggered.connect(self.open_rate)
+        a = am.addAction('Compare the fit &models…'); a.triggered.connect(self.open_compare)
+        am.addSeparator()
+        a = am.addAction('&Integrate the ticked spectra…'); a.triggered.connect(self.open_integrate)
+        a = am.addAction('Batc&h: a whole folder…'); a.triggered.connect(lambda: graph_tools.BatchDialog(self).exec())
         am.addSeparator()
         a = am.addAction('Fluorescence &quantum yield…'); a.triggered.connect(self.open_quantum_yield)
         a = am.addAction('&Excitation-emission map (EEM)'); a.triggered.connect(self.show_eem)
@@ -575,7 +585,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self._kinetics_tab(), 'Analysis')
         self.map_tab = MapTab(self)
         self.tabs.addTab(self.map_tab, 'Map')
-        self.tabs.currentChanged.connect(lambda *_: self.redraw())
+        self.tabs.currentChanged.connect(lambda *_: (self._place_text_section(), self.redraw()))
         var_group, fit_group = series_widgets.groups()
         var_group.changed.connect(self.redraw); fit_group.changed.connect(self.redraw)
         split.addWidget(self.tabs)
@@ -595,12 +605,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.offset = spin(0.05, 5, 1.1, 0.1, 2, ' ×', 72)
         self.offset.setToolTip('Stack spacing, in heights of the tallest spectrum of its panel (1.1 = no overlap;\n'
                                'smaller values make a waterfall)')
-        self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot', 'Panel per series'])
+        self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot', 'Panel per series', 'Abs + Ex + Em'])
         self.layout_mode.setToolTip('When UV-vis and fluorescence spectra are both ticked:\n'
                                     'Panels: absorbance above, fluorescence below, on one wavelength axis.\n'
                                     'One plot: together, fluorescence on a right-hand axis (Normalize: one scale).\n'
                                     'Panel per series: each series in its own panel - the cells of a kinetics run, or\n'
-                                    'reacao / controle - on one wavelength axis.')
+                                    'reacao / controle - on one wavelength axis.\n'
+                                    'Abs + Ex + Em: all normalised on one plot: absorption black, excitation a grey\n'
+                                    'fill, emission orange.')
+        self.d2_panel = QtWidgets.QCheckBox('2nd derivative panel below')
+        self.d2_panel.setToolTip('The 2nd derivative of the same spectra under them (Savitzky-Golay, the window and order\n'
+                                 'of Smoothing & derivative), on the same wavelength axis')
+        self.d2_panel.toggled.connect(lambda *_: self.redraw())
         self.sm_method = QtWidgets.QComboBox()
         for k, t in spectra.SMOOTHING:
             self.sm_method.addItem(t, k)
@@ -707,10 +723,10 @@ class MainWindow(QtWidgets.QMainWindow):
             return w_
         sections = (
             ('Display', True, [('Display', self.mode), ('Stack spacing', self.offset), ('Layout', self.layout_mode),
-                               ('', self.legend_on), ('', self.mask_over)]),
+                               ('', self.legend_on), ('', self.mask_over), ('', self.d2_panel)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
-            ('Text & axes', True, [('Font', self.font_family), ('Numbers', self.font_tick),
+            ('Text & axes', True, [('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
                                    ('Axis titles', self.font_label), ('Legend', self.font_legend),
                                    ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
                                    ('Grid', self.grid_mode), ('', self.comma)]),
@@ -724,7 +740,10 @@ class MainWindow(QtWidgets.QMainWindow):
                                                ('Derivative', self.deriv), ('By', self.deriv_method)]))
         g.setContentsMargins(6, 6, 6, 6); g.setVerticalSpacing(4)
         for r, (title, open_, rows) in enumerate(sections):
-            g.addWidget(Section(title, rows, open_), r, 0)
+            sec = Section(title, rows, open_)
+            g.addWidget(sec, r, 0)
+            if title == 'Text & axes':                      # shown in the tab that is open (the Analysis tab too)
+                self.text_section, self._text_home = sec, (g, r)
         g.setRowStretch(len(sections), 1)
         for wdg in (self.mode, self.layout_mode, self.sm_method, self.deriv, self.deriv_method):
             wdg.currentIndexChanged.connect(lambda *_: (self._processing_fields(), self.redraw()))
@@ -867,8 +886,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._k_custom = 0.81
         self.k_aspect.activated.connect(lambda i: self._k_aspect_chosen(self.k_aspect.itemData(i)))
         self.k_aspect.currentIndexChanged.connect(lambda *_: self.redraw())
-        text_note = QtWidgets.QLabel('Font, sizes, frame, ticks: Spectra tab > Text & axes (both plots).')
-        text_note.setWordWrap(True); text_note.setStyleSheet(f"color: {theme.T['muted']};")
+        self.k_band = QtWidgets.QCheckBox('95 % confidence band of the fit')
+        self.k_band.setToolTip('The range the fitted curve lies in with 95 % confidence, from the errors of its parameters')
+        self.k_band.toggled.connect(lambda *_: self.redraw())
 
         def pair(a, b, sep='to'):
             w_ = QtWidgets.QWidget(); h_ = QtWidgets.QHBoxLayout(w_); h_.setContentsMargins(0, 0, 0, 0)
@@ -878,12 +898,13 @@ class MainWindow(QtWidgets.QMainWindow):
             ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win)]),
             ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
             ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
-            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', text_note)]))
+            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_band)]))
         bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
         bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         g = QtWidgets.QVBoxLayout(bar); g.setContentsMargins(6, 6, 6, 6); g.setSpacing(4)
         for title, open_, rows in sections:
             g.addWidget(Section(title, rows, open_, key='analysis/' + title))
+        self._text_away = g
         g.addStretch(1)
         side = QtWidgets.QScrollArea(); side.setWidget(bar); side.setWidgetResizable(True)
         side.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -901,6 +922,12 @@ class MainWindow(QtWidgets.QMainWindow):
         b.setToolTip('The fitted rate of each series against the temperature you type: Ea, A, ΔH‡, ΔS‡, ΔG‡')
         b.clicked.connect(self.open_arrhenius)
         frow.addWidget(b)
+        b = QtWidgets.QPushButton('k vs concentration…')
+        b.setToolTip('The fitted rates against the concentration of each series: k₂ and the order')
+        b.clicked.connect(self.open_rate); frow.addWidget(b)
+        b = QtWidgets.QPushButton('Compare models…')
+        b.setToolTip('Fit a series with every model and rank them by AICc (fit quality against number of parameters)')
+        b.clicked.connect(self.open_compare); frow.addWidget(b)
         frow.addStretch(1)
         lv.addLayout(frow)
         lv.addWidget(note)
@@ -1252,7 +1279,9 @@ class MainWindow(QtWidgets.QMainWindow):
         it = self.tree.itemAt(pos)
         t = it.data(0, ROLE_TRACE) if it is not None else None
         if isinstance(t, cary_reader.Trace):
+            m.addAction('Plot details…', lambda t=t: self.plot_details(self.selected_traces() or [t]))
             m.addAction('Colour…', lambda t=t: self.colour_selected(t))
+            m.addAction('Use as the blank of the ticked spectra', lambda t=t: self.use_as_blank(t))
             m.addAction('Use as reference spectrum (Subtract)', lambda t=t: self.set_reference(t))
             m.addAction('Bands of this spectrum…', lambda t=t: self.open_bands(t))
         m.addAction('Close the selected files', self.close_selected)
@@ -1426,12 +1455,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.draw_kinetics(traces)
         else:
             self.map_tab.draw(traces)
+        self.note_state()
 
     def draw_spectra(self, traces, canvas=None):
         """The ticked spectra: one panel per kind (UV-vis above, fluorescence below) on a shared wavelength axis, or
         all on one plot (fluorescence on a right-hand axis unless normalised). Returns the peak-table rows."""
         c = canvas or self.spec_plot
         opts = self.options()
+        self._triple = self.layout_mode.currentIndex() == 3
+        if self._triple:                                    # Abs + Ex + Em: normalised, all on one scale
+            opts = spectra.Options(**{**opts.__dict__, 'normalize': True})
         groups = [(k, name, [t for t in traces if t.kind == k]) for k, name in KINDS]
         groups = [g for g in groups if g[2]]
         keys = spectra.series_names(traces) if self.layout_mode.currentIndex() == 2 and traces else [None]
@@ -1447,12 +1480,18 @@ class MainWindow(QtWidgets.QMainWindow):
             axes = c.layout(len(groups))
             where = [(ax, g) for ax, g in zip(axes, groups)]
         else:
-            ax = c.layout(1)[0]
+            d2 = self.d2_panel.isChecked() and traces and (len(groups) == 1 or opts.normalize) and not opts.deriv
+            ax = c.layout(2, heights=[3, 2])[0] if d2 else c.layout(1)[0]
             where = [(ax if i == 0 or opts.normalize else c.twin(ax), g) for i, g in enumerate(groups)]
         rows = []
         lo, hi = sorted((self.peak_lo.value(), self.peak_hi.value()))
         for ax, (kind, name, group) in where:
             rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
+        has_d2 = keys == [None] and not (len(groups) > 1 and self.layout_mode.currentIndex() == 0) \
+            and self.d2_panel.isChecked() and bool(traces) and (len(groups) == 1 or opts.normalize) and not opts.deriv
+        if has_d2:                                          # the same spectra, 2nd derivative, under them
+            o2 = spectra.Options(**{**opts.__dict__, 'deriv': 2, 'normalize': False})
+            self._draw_group(c.panels[1], groups[0][2], o2, lo, hi, False)
         order = {id(t): i for i, t in enumerate(traces)}     # list order (traces compare by value: use identity)
         rows.sort(key=lambda r: order[id(r[0])])
         if traces:                                          # x: exactly the wavelengths of the files, no margins
@@ -1475,13 +1514,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 else:
                     panels[0].set_ylabel(f'{groups[0][2][0].y_label}  ({groups[0][1]}, left)')
                     c.twins[panels[0]].set_ylabel(f'{groups[1][2][0].y_label}  ({groups[1][1]}, right)')
-            if len(panels) > 1:                             # say which panel is which, like LC viewer's cards
+            if len(panels) > 1 and not has_d2:              # say which panel is which, like LC viewer's cards
                 for ax, (kind, name, group) in where:
                     if ax in panels:
                         ax.text(0.005, 0.985, name, transform=ax.transAxes, ha='left', va='top', fontsize=9,
                                 fontweight='bold', color=theme.T['muted'], zorder=20,
                                 bbox=dict(fc=theme.T['fig_bg'], ec='none', alpha=0.85, pad=1.5))   # readable over lines
-            for ax in panels:
+            for ax in panels[:1] if has_d2 else panels:
                 hs, ls = ax.get_legend_handles_labels()
                 if ax in c.twins:
                     h2, l2 = c.twins[ax].get_legend_handles_labels(); hs += h2; ls += l2
@@ -1493,12 +1532,19 @@ class MainWindow(QtWidgets.QMainWindow):
                     'a folder (Ctrl+Shift+O), or drop them here',
                     ha='center', va='center', transform=ax.transAxes, color=theme.T['muted'])
             ax.set_xticks([]); ax.set_yticks([])
+        if self._triple and traces:
+            panels[0].set_ylabel('Normalised signal')
         c.style()
         c.apply_view()
         if self.paper() and traces:
             paper_axes(c, invert=opts.deriv == 2)
+        if self.paper() and has_d2 and panels[1].yaxis_inverted() is False:   # (bands up, as in the paper)
+            panels[1].invert_yaxis()
         if traces:
             set_aspect(c, self.plot_aspect())
+            if has_d2 and self.plot_aspect():
+                panels[1].set_box_aspect(self.plot_aspect() * 2 / 3)   # (its share of the height: same width)
+            self.finish_plot(c, 'spectra')
             text_axes(c, self.text_style())
         c.draw_idle()
         if canvas is None:
@@ -1524,6 +1570,17 @@ class MainWindow(QtWidgets.QMainWindow):
         rows, placed, faint, spans, inside, lines, every = [], [], [], [], [], [], []
         paper = self.paper()
         look = self._paper_look(data) if paper else {}
+        fills = set()
+        if self._triple:                                    # absorption black, excitation a grey fill, emission orange
+            fg = theme.T['fig_fg']
+            for t, _x, _y in data:
+                sm = (t.scan_mode or '').lower()
+                if t.kind != 'fluorescence':
+                    look[id(t)] = (fg, 1.3, 3)
+                elif sm.startswith('exc'):
+                    look[id(t)] = ('#8C8C8C', 1.0, 2); fills.add(id(t))
+                else:
+                    look[id(t)] = (PAPER_FIRST, 1.3, 3)
         if paper:
             label_peaks = False                             # a journal figure: the bands are named in the text
         scheme = {} if paper else self._scheme_colours(data)
@@ -1570,7 +1627,16 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             for (x, y, col, label), (t, _x, _y) in zip(lines, data):
                 lw, z = look.get(id(t), (None, self.line_w.value(), 2))[1:]
-                ax.plot(x, y, color=col, lw=lw, label=label, zorder=z)
+                d = self.curve.get(id(t), {})               # Plot details of this curve
+                kw = {}
+                if d.get('marker'):
+                    kw.update(marker=d['marker'], ms=4, markevery=max(1, len(x) // 40))
+                ax.plot(x, y, color=col, lw=d.get('lw', lw), ls=d.get('ls', '-'), label=label, zorder=z, **kw)
+                if d.get('fill') or id(t) in fills:
+                    ax.fill_between(x, y, 0.0, color=col, alpha=0.25, lw=0, zorder=max(z - 1, 1))
+                sd = t.__dict__.get('y_sd')
+                if sd is not None and len(sd) == len(y):    # an average: mean ± SD
+                    ax.fill_between(x, y - sd, y + sd, color=col, alpha=0.2, lw=0, zorder=max(z - 1, 1))
         # the y scale from the data drawn (a derivative: from the peak range, not the spikes at the cutoff edge)
         vals = np.concatenate(inside if opts.deriv else every) if lines else np.array([])
         if len(vals):
@@ -1767,6 +1833,28 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.col_map.currentData() != 'own':         # an own colour shows only with "each its own"
                 self.col_map.setCurrentIndex(0)
             self._refresh_swatches(); self.redraw()
+
+    def _place_text_section(self):
+        """Text & axes appears in the side panel of the tab that is open."""
+        i = self.tabs.currentIndex()
+        if i == 1:
+            self._text_away.insertWidget(max(self._text_away.count() - 1, 0), self.text_section)
+        elif i == 0:
+            g, r = self._text_home
+            g.addWidget(self.text_section, r, 0)
+        self.text_section.show()
+
+    def _style_row(self):
+        """The style list with its Save and Delete."""
+        w = QtWidgets.QWidget(); h = QtWidgets.QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
+        self.style_box = QtWidgets.QComboBox()
+        self.style_box.setToolTip('A saved look: fonts, axes, colours and plot shape, applied with one click')
+        self.fill_style_box()
+        self.style_box.activated.connect(lambda _i: self.apply_style(self.style_box.currentData()))
+        b = QtWidgets.QPushButton('Save…'); b.setToolTip('Save the settings now as a style'); b.clicked.connect(self.save_style)
+        d = QtWidgets.QPushButton('Delete'); d.setToolTip('Delete the style chosen'); d.clicked.connect(self.delete_style)
+        h.addWidget(self.style_box, 1); h.addWidget(b); h.addWidget(d)
+        return w
 
     def _trend_arrows(self, ax, data, lo, hi):
         """Paper style: per series (3 spectra or more, in series order) an arrow above the band that rises most
@@ -1968,7 +2056,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         no_eps.append(f'{wl:g}')
                         continue
                     a = a / (eps * self.k_path.value()) * 1e6
-                series.append((f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm', COLORS[k % len(COLORS)], t, a))
+                lab = f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm'
+                series.append((lab, self.series_colors.get(lab, COLORS[k % len(COLORS)]), t, a))
                 k += 1
         lo_i, hi_i = self.k_interval()
         for col in cols:                                    # columns of kinetics tables (CSV files)
@@ -1990,7 +2079,9 @@ class MainWindow(QtWidgets.QMainWindow):
             k += 1
         unit = xlab[xlab.find('(') + 1:xlab.find(')')] if '(' in xlab else ''
         self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked(),
-                                                    ax_res=ax_res if series else None, paper=self.paper())
+                                                    ax_res=ax_res if series else None, paper=self.paper(),
+                                                    band=self.k_band.isChecked())
+        self._kin_series = series
         self._kin_unit = unit
         if canvas is None:
             self.k_results.setText(f"<span style='color:{theme.T['text']}'>"
@@ -2036,6 +2127,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if (timed or cols) and ax_res is None:              # with residuals under it: the two fill the area together
             set_aspect(c, self.kin_aspect())
         if timed or cols:
+            self.finish_plot(c, 'kinetics')
             text_axes(c, self.text_style())
         c.draw_idle()
         if canvas is None:
@@ -2362,7 +2454,7 @@ class MainWindow(QtWidgets.QMainWindow):
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
                 'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
-                'col_map', 'col_rev', 'line_w', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'col_map', 'col_rev', 'line_w', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
@@ -2510,6 +2602,24 @@ the figure editor): open axes, ticks out, no grid, Arial in figures; a time seri
 circle, …) with red fitted curves; a 2nd derivative with its bands pointing up. Kinetics "time in" min / h / s (k in
 the same unit). Each spectra plot keeps the paper's proportions (height = 0.84 × width), and shows only the
 wavelengths with data (no masked cutoff region).
+<br><br><b>Graph menu</b> (and a right click on a plot; double-click outside the plot box for the axes): axis titles,
+limits, tick spacing, log and reversed scales; legend names, place and frame (on Analysis also each series' colour);
+vertical and horizontal lines, text, arrows and pictures - drag them with the mouse, double-click to edit, right-click to
+remove; copy the graph (Ctrl+Shift+C); the worksheet of the tab (copy it into Origin or Excel); export for Origin (.dat:
+long name, units, comments rows). <b>Plot details</b> (right-click a spectrum in the list): colour, line, width, symbols,
+fill, legend name. <b>Styles</b> (Text &amp; axes): a saved look, applied with one click; "Origin" is built in.
+<b>Edit</b>: Undo / Redo (Ctrl+Z / Ctrl+Y); Simple math (average with SD, sum, difference, ratio, scale: a new
+"Calculated" entry - export it to keep it, sessions do not save it); Dilution correction (A × (V₀ + v) / V₀).
+<b>Blank</b>: right-click a spectrum &gt; Use as the blank of the ticked spectra: subtracted everywhere (plots, Analysis,
+map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation (Scan mode of the Eclipse) a grey fill;
+"2nd derivative panel below" under the spectra.
+<br><br><b>Fits</b>: Consecutive (A → B → C) - mathematically the same curve as two exponentials, so the numbers fit
+equally; it is the chemistry that says which applies, and the rates may be either way round. Custom equation: any
+function of x, with starting values after ";" (a*exp(-k*x)+c ; k=0.1). 95 % confidence band (Plot section).
+<b>Compare models…</b>: every model on one series, ranked by AICc. <b>k vs concentration…</b>: the fitted rates
+against equivalents or µM: k₂ and the order. <b>Integrate</b> and <b>Batch</b> (Analysis menu): areas between two
+wavelengths; a whole folder through the same options into one table (Excel or CSV). Files: .xlsx, .txt and .dat tables
+open too (x in the first column; Origin's three header rows are understood).
 <br><br><b>pKa</b> fit (Analysis and the Map's side plot): choose "pKa" and the number of pKa (1-4); with
 several, "shared" can hold all the pKa in common over the wavelengths. A pKa the data do not pin down is flagged.
 The Map's "pKa (whole spectrum)…" also takes 1-4.

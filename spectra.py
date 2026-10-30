@@ -121,7 +121,7 @@ def processed(trace, opts):
     """(x ascending, y) after the display options; with opts.mask_over the masked() points are NaN. Kept with the
     trace for each set of options (a redraw asks for every spectrum several times: plot, table, series plot, map);
     the arrays are read-only - copy them to change them."""
-    key = tuple(sorted(opts.__dict__.items()))
+    key = (tuple(sorted(opts.__dict__.items())), id(trace.__dict__.get('blank')), trace.__dict__.get('factor', 1.0))
     cache = trace.__dict__.setdefault('_processed', {})
     if key not in cache:
         if len(cache) > 8:                                  # options change while you work: keep the recent ones
@@ -138,6 +138,11 @@ def _processed(trace, opts):
     y = y.copy()
     if opts.mask_over:
         y[masked(trace, x, y)] = np.nan
+    blank = trace.__dict__.get('blank')                     # the solvent / blank scan of this spectrum
+    if blank is not None:
+        bx, by = blank.sorted()
+        y = y - np.interp(x, bx, by, left=np.nan, right=np.nan)
+    y = y * trace.__dict__.get('factor', 1.0)               # the dilution correction
     if opts.smooth_method != 'off' or opts.deriv:
         ok = np.isfinite(y)
         edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))

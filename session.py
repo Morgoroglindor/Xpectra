@@ -67,27 +67,41 @@ def state(win, path):
     here = os.path.dirname(os.path.abspath(path))
     files = []
     for f in win.files:
+        if getattr(f, 'derived', False):                    # from Simple math: not in a file, not kept
+            files.append({'path': '', 'derived': True})
+            continue
         p = os.path.abspath(f.path)
         try:
             rel = os.path.relpath(p, here)
         except ValueError:                                  # another drive
             rel = None
         files.append({'path': p, 'relative': rel})
-    ticked, colours = [], {}
+    ticked, colours, curves, factors, blanks = [], {}, {}, {}, {}
     for ch in win._leaves():
         obj = ch.data(0, ROLE_TRACE)
         w = _where(win, obj)
-        if w is None:
+        if w is None or getattr(win.files[w[0]], 'derived', False):
             continue
         if ch.checkState(0) == QtCore.Qt.CheckState.Checked:
             ticked.append(w)
         if id(obj) in win.colors:
             colours[f'{w[0]}/{w[1]}'] = win.colors[id(obj)]
+        name = f'{w[0]}/{w[1]}'
+        if id(obj) in win.curve:
+            curves[name] = win.curve[id(obj)]
+        if obj.__dict__.get('factor', 1.0) != 1.0:
+            factors[name] = obj.factor
+        if obj.__dict__.get('blank') is not None:
+            where = _where(win, obj.blank)
+            if where is not None:
+                blanks[name] = where
     mt = win.map_tab
     ref = getattr(win, 'ref_trace', None)
     return {
         'format': FORMAT, 'app': 'Spectra viewer',
-        'files': files, 'ticked': ticked, 'colours': colours,
+        'files': files, 'ticked': ticked, 'colours': colours, 'curves': curves, 'factors': factors, 'blanks': blanks,
+        'axis_opts': win.axis_opts, 'legend_names': win.legend_names, 'annotations': win.annots,
+        'series_colors': win.series_colors,
         'options': {n: value_of(getattr(win, n)) for n in tuple(win.SETTINGS) + EXTRA},
         'variable': list(win.k_var.state()), 'fit': list(win.k_fit.state()),
         'reference': _where(win, ref) if ref is not None else None,
@@ -121,6 +135,8 @@ def load(win, path):
             w.set_state(v); w.group.push(w)
     found, missing, index = [], [], {}                      # index: session file index -> the window's
     for k, f in enumerate(d['files']):
+        if f.get('derived'):
+            continue
         p = f.get('path', '')
         if not os.path.isfile(p) and f.get('relative'):
             p = os.path.normpath(os.path.join(here, f['relative']))
@@ -145,6 +161,23 @@ def load(win, path):
         e = entry([int(x) for x in key.split('/')])
         if e is not None:
             win.colors[id(e)] = c
+    for key, v in d.get('curves', {}).items():
+        e = entry([int(x) for x in key.split('/')])
+        if e is not None:
+            win.curve[id(e)] = v
+    for key, v in d.get('factors', {}).items():
+        e = entry([int(x) for x in key.split('/')])
+        if e is not None:
+            e.factor = float(v)
+    for key, v in d.get('blanks', {}).items():
+        e, b = entry([int(x) for x in key.split('/')]), entry(v)
+        if e is not None and b is not None:
+            e.blank = b
+    for name, target in (('axis_opts', win.axis_opts), ('legend_names', win.legend_names), ('annotations', win.annots)):
+        for k, v in d.get(name, {}).items():
+            if k in target:
+                target[k] = v
+    win.series_colors = d.get('series_colors', {})
     win.tree.blockSignals(True)
     try:
         for ch in win._leaves():

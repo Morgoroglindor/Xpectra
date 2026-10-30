@@ -115,6 +115,12 @@ class FitControls(QtWidgets.QWidget):
                 continue
             self.model.addItem(label, key)
             self.model.setItemData(self.model.count() - 1, formula, QtCore.Qt.ItemDataRole.ToolTipRole)
+        self.model.addItem('Custom equation', 'custom')
+        self.custom = QtWidgets.QLineEdit(); self.custom.setPlaceholderText('a*exp(-k*x)+c')
+        self.custom.setMinimumWidth(190)
+        self.custom.setToolTip('Any equation of x, as in Origin\'s NLFit: + - * / ^ and exp, ln, log10, sqrt, sin, cos, '
+                               'tan, tanh, abs.\nThe other names are the parameters. Starting values after a semicolon: '
+                               'a*exp(-k*x)+c ; k=0.1')
         self.npka_label = QtWidgets.QLabel('number of pKa')
         self.npka = QtWidgets.QSpinBox(); self.npka.setRange(1, len(fitting.PKA_MODELS)); self.npka.setValue(1)
         self.npka.setToolTip('How many protonation steps the titration has: 1 pKa = 2 forms, 2 pKa = 3 forms, ...')
@@ -126,6 +132,7 @@ class FitControls(QtWidgets.QWidget):
         self.share.setToolTip('Global fit: fit all the series at once with this parameter common to them - one rate for\n'
                               'every cell, one pKa for every wavelength. "each its own" fits every series alone.')
         h.addWidget(self.on); h.addWidget(self.model); h.addWidget(self.npka_label); h.addWidget(self.npka)
+        h.addWidget(self.custom)
         h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
         h.addWidget(QtWidgets.QLabel('shared')); h.addWidget(self.share)
         self.group = groups()[1]
@@ -134,6 +141,7 @@ class FitControls(QtWidgets.QWidget):
         self.on.toggled.connect(self._changed)
         self.model.currentIndexChanged.connect(self._model_changed)
         self.npka.valueChanged.connect(self._model_changed)
+        self.custom.editingFinished.connect(self._model_changed)
         self.share.currentIndexChanged.connect(self._changed)
         self.lo.editingFinished.connect(self._changed); self.hi.editingFinished.connect(self._changed)
         self._formula()
@@ -161,12 +169,24 @@ class FitControls(QtWidgets.QWidget):
     def model_key(self):
         """The model fitted: the combo's, with the number of pKa for a titration ('pka', 'pka2', ...)."""
         key = self.model.currentData()
+        if key == 'custom':
+            try:
+                self.custom_error = ''
+                return fitting.register_custom(self.custom.text())
+            except ValueError as e:
+                self.custom_error = str(e)
+                return 'linear'                             # until the equation can be read (settings(): no fit)
+        self.custom_error = ''
         return fitting.PKA_MODELS[self.npka.value()] if key == 'pka' else key
 
     def _formula(self):
         self.model.setToolTip(fitting.MODELS[self.model_key()][1])
         on = self.model.currentData() == 'pka'
         self.npka.setVisible(on); self.npka_label.setVisible(on)
+        self.custom.setVisible(self.model.currentData() == 'custom')
+        self.custom.setStyleSheet('color: #C62828;' if self.custom_error and self.custom.text().strip() else '')
+        if self.custom_error and self.custom.text().strip():
+            self.model.setToolTip(self.custom_error)
 
     def _changed(self, *_):
         self._formula()
@@ -179,16 +199,18 @@ class FitControls(QtWidgets.QWidget):
     def set_state(self, state):
         on, model, lo, hi = state[:4]
         share = state[4] if len(state) > 4 else ''
-        for w in (self.on, self.model, self.lo, self.hi, self.npka):
+        for w in (self.on, self.model, self.lo, self.hi, self.npka, self.custom):
             w.blockSignals(True)
         self.on.setChecked(bool(on))
         n = fitting.pka_count(model)
         if n:
             self.npka.setValue(n); model = 'pka'
+        if str(model).startswith(fitting.CUSTOM):
+            self.custom.setText(model[len(fitting.CUSTOM):]); model = 'custom'
         i = self.model.findData(model)
         self.model.setCurrentIndex(i if i >= 0 else 0)
         self.lo.setText(lo); self.hi.setText(hi)
-        for w in (self.on, self.model, self.lo, self.hi, self.npka):
+        for w in (self.on, self.model, self.lo, self.hi, self.npka, self.custom):
             w.blockSignals(False)
         self._fill_share(share)
         self._formula()
@@ -201,13 +223,15 @@ class FitControls(QtWidgets.QWidget):
             except ValueError:
                 return None
         on, model, lo, hi, share = self.state()
+        if self.custom_error:
+            on = False
         return on, model, num(lo), num(hi), tuple(p for p in share.split(',') if p)
 
 
 PAPER_MARKS = (('s', True), ('o', False), ('^', True), ('D', False), ('v', True), ('o', True))
 
 
-def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False):
+def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False, band=False):
     """Plot [(label, colour, x, y), ...] on ax with their fits (one at a time, or a global fit sharing parameters);
     with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only).
     paper: journal style - dark grey markers (filled square, open circle, ...) without lines, fits solid red."""
@@ -240,6 +264,11 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
         a = lo if lo is not None else float(np.min(x[fin]))
         b = hi if hi is not None else float(np.max(x[fin]))
         xs = np.linspace(a, b, 300)
+        if band:                                            # the 95 % confidence band of the fitted curve
+            w = r.band(xs)
+            if w is not None:
+                ax.fill_between(xs, r.curve(xs) - w, r.curve(xs) + w, color='#E3120B' if paper else col, alpha=0.2, lw=0,
+                                zorder=2)
         if paper:
             ax.plot(xs, r.curve(xs), '-', color='#E3120B', lw=1.3, label='_nolegend_', zorder=4)
         else:

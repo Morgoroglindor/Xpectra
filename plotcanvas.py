@@ -36,6 +36,12 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.on_key = None                                  # on_key(key name): keys other than F
         self.on_reset = None
         self.on_view_changed = None                         # after a mouse zoom / pan (the axis sliders follow)
+        self.on_context = None                              # on_context(panel, x, y): a right click without a drag
+        self.on_grab = None                                 # on_grab(panel, event) -> True: the press is taken (moving
+        self.on_release = None                              #   an annotation); on_release(panel, event) when let go
+        self.on_pre_click = None                            # on_pre_click(panel, x, y) -> True: the click is used up
+        self.on_dblclick = None                             # on_dblclick(panel, event) -> True: used, no zoom reset
+        self.on_outer_dblclick = None                       # on_outer_dblclick(event): double-click outside the plot box
         self._press = None                                  # (button, panel index, x px, y px, xdata, ydata, xlim, ylim)
         self._box = None
         for ev, fn in (('button_press_event', self._down), ('motion_notify_event', self._move),
@@ -145,7 +151,7 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _in(self, e):
         """The panel index under the event (None outside), with e.xdata / e.ydata in that panel's units (also over its
         right-hand axis, which lies on top)."""
-        ax = e.inaxes
+        ax = getattr(e.inaxes, '_parent_panel', e.inaxes)  # a picture on the plot belongs to its panel
         for p, t in self.twins.items():
             if ax is t:
                 ax = p
@@ -159,9 +165,16 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _down(self, e):
         i = self._in(e)
         if i is None:
+            if e.dblclick and self.on_outer_dblclick:
+                self.on_outer_dblclick(e)
             return
         if e.dblclick:
-            self.reset_view(); return
+            if not (self.on_dblclick and self.on_dblclick(i, e)):
+                self.reset_view()
+            return
+        if self.on_grab and self.on_grab(i, e):
+            self._grabbing = True
+            return
         ax = self.panels[i]
         self._press = (e.button, i, e.x, e.y, e.xdata, e.ydata, ax.get_xlim(), ax.get_ylim())
 
@@ -191,6 +204,11 @@ class PlotCanvas(FigureCanvasQTAgg):
             self.draw_idle()
 
     def _up(self, e):
+        if getattr(self, '_grabbing', False):
+            self._grabbing = False
+            if self.on_release:
+                self.on_release(self._in(e), e)
+            return
         if not self._press:
             return
         btn, pi, px, py, x0, y0, *_ = self._press
@@ -204,7 +222,12 @@ class PlotCanvas(FigureCanvasQTAgg):
                 ax.set_ylim(y, y + h)
                 self._remember(pi)
             self.draw_idle()
+        elif btn == 3 and abs(e.x - px) <= DRAG_PX and abs(e.y - py) <= DRAG_PX and x0 is not None:
+            if self.on_context:
+                self.on_context(pi, x0, y0)
         elif btn == 1 and abs(e.x - px) <= DRAG_PX and abs(e.y - py) <= DRAG_PX and x0 is not None:
+            if self.on_pre_click and self.on_pre_click(pi, x0, y0):
+                return
             if self.on_click_xy:
                 self.on_click_xy(pi, x0, y0)
             elif self.on_click:

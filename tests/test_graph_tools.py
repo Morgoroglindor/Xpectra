@@ -246,3 +246,87 @@ def test_session_keeps_the_new_settings(app, dsw_file, tmp_path):
     assert w2.curve[id(t2[0])]['ls'] == '--' and t2[1].factor == 1.5 and t2[2].blank is t2[3]
     assert w2.spec_plot.ax.get_xlabel() == 'nm!' and any(x.get_text() == 'kept' for x in w2.spec_plot.ax.texts)
     w.close(); w2.close()
+
+
+def test_fixed_parameters(app, dsw_file):
+    import fitting
+    t = np.linspace(0, 30, 60)
+    y = 0.8 * np.exp(-0.2 * t) + 0.1 + np.random.default_rng(3).normal(0, 0.002, len(t))
+    r = fitting.fit('exp1', t, y, fixed={'C': 0.1, 'nope': 3})
+    assert r.fixed == ('C',) and r.params['C'] == (0.1, 0.0) and r.n_params == 2
+    assert abs(r.params['k'][0] - 0.2) < 0.005 and 'C = 0.1 (fixed)' in r.summary()
+    assert 'C' not in r.undetermined() and r.band(t) is not None
+    z = fitting.fit('exp1', t, y, fixed={'C': 0})
+    assert z.params['C'][0] == 0 and 'C' not in z.undetermined() and z.r2 < r.r2
+    assert fitting.fit('exp1_0', t, y, fixed={'A': 1, 'k': 2}).error
+    assert fitting.parse_fixed('C=0, k=0.1') == {'C': 0.0, 'k': 0.1} and fitting.parse_fixed('C=0,5; k=1') == {'C': 0.5, 'k': 1.0}
+    with pytest.raises(ValueError):
+        fitting.parse_fixed('C 0')
+    y2 = 0.5 * np.exp(-0.2 * t) + 0.1
+    g = fitting.fit_global('exp1', [(t, y), (t, y2)], ('k',), fixed={'C': 0.1})
+    assert all(q.params['C'] == (0.1, 0.0) and abs(q.params['k'][0] - 0.2) < 0.01 for q in g) and g[0].fixed == ('C',)
+    w = _run(dsw_file, 12)
+    w.k_wls.setValue([[450, None]]); w.tabs.setCurrentIndex(1)
+    w.k_fit.set_state((True, 'exp1', '', '', '', 'C=0.05')); w.k_fit.group.push(w.k_fit); w.redraw_now()
+    assert w._kin_fits[0][1].params['C'] == (0.05, 0.0) and w.k_fit.state()[5] == 'C=0.05'
+    w.k_fit.fix.setText('C 0'); w.redraw_now()
+    assert w.k_fit.fixed() == {} and 'C62828' in w.k_fit.fix.styleSheet()
+    w.close()
+
+
+def test_anchor_baseline(app, dsw_file):
+    import spectra
+    x = np.linspace(300, 700, 401)
+    slope = 0.3 - 0.0004 * (x - 300)
+    y = slope + 0.8 * np.exp(-((x - 500) / 25) ** 2)
+    b = spectra.anchor_baseline(x, y, (320, 680))
+    assert np.allclose(b, slope, atol=0.01) or abs(b[200] - slope[200]) < 0.01
+    assert spectra.anchor_baseline(x, y, ()) == 0.0
+    assert spectra.anchor_baseline(x, y, (100,)) == 0.0                       # outside the scan
+    s = spectra.anchor_baseline(x, y, (320, 400, 600, 680), 'pchip')
+    assert s.shape == x.shape and abs(s[0] - s[20]) < 1e-9                     # level beyond the first anchor
+    w = _run(dsw_file, 2)
+    w.redraw_now()
+    w.set_anchors([100, 300]); assert w.check_anchors() == [(100.0, 2)]          # outside the scan: said
+    w.set_anchors([])
+    w.anchor_pick.setChecked(True)
+    assert w._anchor_click('spectra', 300.0) and w._anchor_click('spectra', 700.0)
+    assert w.anchors() == (300.0, 700.0) and w.base_mode.currentData() == 'anchors'
+    w.redraw_now()
+    t = w.all_traces()[0]
+    xs, ys = spectra.processed(t, w.options())
+    assert abs(ys[np.argmin(np.abs(xs - 300))]) < 1e-6
+    assert any(ln.get_marker() == '^' and ln.get_label() == '_nolegend_' for ln in w.spec_plot.ax.lines)
+    assert w._anchor_click('spectra', 301.0) and w.anchors() == (700.0,)        # near one: removed
+    w.anchor_pick.setChecked(False)
+    assert w._anchor_click('spectra', 500.0) is False
+    w.close()
+
+
+def test_legend_drag(app, dsw_file, tmp_path):
+    import figure_dialog
+    import graph_tools
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    w = _run(dsw_file, 3)
+    w.redraw_now()
+    c = w.spec_plot
+    c.draw()
+    ax = c.ax
+    bb = ax.get_legend().get_window_extent()
+    press = SimpleNamespace(x=bb.x0 + 3, y=bb.y0 + 3, button=1, xdata=None, ydata=None)
+    assert w._grab('spectra', c, 0, press) is True
+    w._drag_legend(c, SimpleNamespace(x=press.x - 100, y=press.y - 80))
+    w._release('spectra', c, 0, SimpleNamespace(x=press.x - 100, y=press.y - 80, xdata=None, ydata=None))
+    xy = w.axis_opts['spectra']['legend_xy']
+    w.redraw_now(); c.draw()
+    box = c.ax.get_legend().get_window_extent().transformed(c.ax.transAxes.inverted())
+    assert box.x0 == pytest.approx(xy[0], abs=0.03) and box.y0 == pytest.approx(xy[1], abs=0.03)
+    fig = figure_dialog.render(w, ['spectra'], 90, 70)
+    FigureCanvasAgg(fig).draw()
+    a = fig.get_axes()[0]
+    box = a.get_legend().get_window_extent().transformed(a.transAxes.inverted())
+    assert box.x0 == pytest.approx(xy[0], abs=0.05)
+    d = graph_tools.LegendDialog(w, 'spectra', ['x'])
+    d.dragged.setChecked(False); d.apply()
+    assert 'legend_xy' not in w.axis_opts['spectra']
+    w.close()

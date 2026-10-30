@@ -34,6 +34,8 @@ class Options:
     zero_wl: float = 800.0
     baseline: str = ''                                      # BASELINES ('' = 'point' when zero_on, else none)
     zero_wl2: float = 700.0                                 # the second wavelength of 'range' / 'line'
+    anchors: tuple = ()                                     # the wavelengths of an 'anchors' baseline
+    anchor_curve: str = 'linear'                            # through them: 'linear' or 'pchip' (smooth)
     normalize: bool = False                                 # divide by the maximum inside [norm_lo, norm_hi]
     norm_lo: float = 250.0
     norm_hi: float = 800.0
@@ -152,7 +154,8 @@ def _processed(trace, opts):
         y = out
     mode = opts.baseline or ('point' if opts.zero_on else 'none')
     if mode != 'none' and not opts.deriv:                   # a derivative has no offset to remove
-        y = y - baseline_of(x, y, mode, opts.zero_wl, opts.zero_wl2)
+        y = y - (anchor_baseline(x, y, opts.anchors, opts.anchor_curve) if mode == 'anchors'
+                 else baseline_of(x, y, mode, opts.zero_wl, opts.zero_wl2))
     if opts.normalize:
         m = (x >= min(opts.norm_lo, opts.norm_hi)) & (x <= max(opts.norm_lo, opts.norm_hi)) & np.isfinite(y)
         top = (np.max(np.abs(y[m])) if opts.deriv else np.max(y[m])) if m.any() else np.nan
@@ -161,8 +164,29 @@ def _processed(trace, opts):
     return x, y
 
 
-BASELINES = (('none', 'None'), ('point', 'At λ'), ('range', 'Mean over λ₁–λ₂'), ('line', 'Line λ₁ → λ₂'))
+BASELINES = (('none', 'None'), ('point', 'At λ'), ('range', 'Mean over λ₁–λ₂'), ('line', 'Line λ₁ → λ₂'),
+             ('anchors', 'Anchor points'))
 BASE_HALF = 2.0                                             # nm each side averaged at a 'line' end
+
+
+def anchor_baseline(x, y, anchors, curve='linear'):
+    """The baseline through the spectrum's own value (mean over +- BASE_HALF nm) at each anchor wavelength: straight
+    lines, or a smooth curve that does not overshoot them (PCHIP). Beyond the first and last anchor it stays level.
+    Anchors outside the scan, or in a masked region, are left out. 0 without any."""
+    pts = []
+    for w in sorted(set(anchors)):
+        m = (x >= w - BASE_HALF) & (x <= w + BASE_HALF) & np.isfinite(y)
+        if m.any():
+            pts.append((float(w), float(np.mean(y[m]))))
+    if not pts:
+        return 0.0
+    if len(pts) == 1:
+        return pts[0][1]
+    wx, wy = map(np.array, zip(*pts))
+    if curve == 'pchip' and len(pts) >= 3:
+        from scipy.interpolate import PchipInterpolator
+        return PchipInterpolator(wx, wy)(np.clip(x, wx[0], wx[-1]))
+    return np.interp(x, wx, wy)
 
 
 def baseline_of(x, y, mode, wl1, wl2):

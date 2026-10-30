@@ -131,7 +131,7 @@ def load(win, path):
             set_value(getattr(win, n), v)
     for name, w in (('variable', win.k_var), ('fit', win.k_fit)):
         v = d.get(name)
-        if isinstance(v, list) and len(v) == len(w.state()):
+        if isinstance(v, list) and 2 <= len(v) <= len(w.state()):   # (older sessions: no "fixed")
             w.set_state(v); w.group.push(w)
     found, missing, index = [], [], {}                      # index: session file index -> the window's
     for k, f in enumerate(d['files']):

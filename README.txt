@@ -161,6 +161,9 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.9.1: fitting.fit(fixed=...) and FitControls "fixed" (_fit_fixed: curve_fit on the free parameters, zeros in the
+    covariance); spectra.anchor_baseline (mode 'anchors', Options.anchors / anchor_curve; toggle_anchor by clicks);
+    the legend dragged through PlotCanvas.on_grab / on_drag / on_release, kept as axis_opts legend_xy (box shares).
   pKa fits: one "pKa" model in the fit bar with a number of pKa 1-4 (fitting.PKA_MODELS: pka, pka2, pka3, pka4 -
     the 3 and 4 as _pka_n, n + 1 form levels and n pKa, several starting spreads); whole-spectrum pKa up to 4.
   Text & axes: font (FontBox), sizes, frame, ticks, minor ticks, grid, decimal comma (CommaFormatter) - text_axes()

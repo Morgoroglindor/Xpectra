@@ -648,6 +648,16 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                   'scattering or lamp drift), e.g. 350 → 650 nm under a band.')
         self.zero_wl = spin(100, 3300, 800, 1, 1, ' nm', 92); self.zero_wl.setToolTip('λ₁')
         self.zero_wl2 = spin(100, 3300, 700, 1, 1, ' nm', 92); self.zero_wl2.setToolTip('λ₂ (mean over / line)')
+        self.anchor_text = QtWidgets.QLineEdit(); self.anchor_text.setPlaceholderText('e.g. 300, 450, 700')
+        self.anchor_text.setToolTip('Wavelengths where the spectrum should be zero: the baseline runs through its value '
+                                    'at each (Baseline: Anchor points)')
+        self.anchor_text.editingFinished.connect(self._anchors_edited)
+        self.anchor_curve = QtWidgets.QComboBox()
+        self.anchor_curve.addItem('Straight lines', 'linear'); self.anchor_curve.addItem('Smooth curve', 'pchip')
+        self.anchor_curve.setToolTip('How the baseline joins the anchors; smooth needs 3 anchors or more')
+        self.anchor_curve.currentIndexChanged.connect(lambda *_: self.redraw())
+        self.anchor_pick = QtWidgets.QCheckBox('Click the plot to add or remove anchors')
+        self.anchor_pick.setToolTip('While ticked, a click on the spectra adds an anchor there; a click near one removes it')
         self.norm_lo = spin(100, 3300, 250, 5, 0, ' nm', 88); self.norm_hi = spin(100, 3300, 900, 5, 0, ' nm', 88)
         self.norm_lo.setToolTip('Normalize mode: each spectrum is divided by its maximum inside this range')
         self.peaks_on = QtWidgets.QCheckBox('Peaks'); self.peaks_on.setChecked(True)
@@ -733,7 +743,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             ('Peaks', False, [('', self.peaks_on), ('Prominence', self.prom_pct),
                               ('Search in', pair(self.peak_lo, self.peak_hi)), ('', self.iso_on)]),
             ('Baseline & subtract', False, [('Baseline', self.base_mode), ('λ₁', self.zero_wl), ('λ₂', self.zero_wl2),
-                                            ('Subtract', self.diff_mode)]),
+                                            ('Anchors', self.anchor_text), ('Through them', self.anchor_curve),
+                                            ('', self.anchor_pick), ('Subtract', self.diff_mode)]),
             ('Normalise', False, [('Normalise in', pair(self.norm_lo, self.norm_hi))]),
             ('Smoothing & derivative', False, [('Smoothing', self.sm_method), ('Window', self.sm_window),
                                                ('Order', self.sm_poly), ('σ', self.sm_sigma),
@@ -1328,13 +1339,39 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                poly=self.sm_poly.value(), sigma=self.sm_sigma.value(), deriv=self.deriv.currentIndex(),
                                deriv_method=self.deriv_method.currentData(),
                                baseline=self.base_mode.currentData(), zero_wl=self.zero_wl.value(),
-                               zero_wl2=self.zero_wl2.value(),
+                               zero_wl2=self.zero_wl2.value(), anchors=self.anchors(),
+                               anchor_curve=self.anchor_curve.currentData(),
                                normalize=self.mode.currentIndex() == 1, norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
                                mask_over=self.mask_over.isChecked())
 
+    def anchors(self):
+        """The anchor wavelengths typed or picked."""
+        out = []
+        for part in re.split(r'[;,\s]+', self.anchor_text.text().strip()):
+            try:
+                out.append(float(part))
+            except ValueError:
+                pass
+        return tuple(sorted(set(out)))
+
+    def set_anchors(self, wavelengths):
+        self.anchor_text.setText(', '.join(f'{w:g}' for w in sorted(wavelengths)))
+        self._anchors_edited()
+
+    def _anchors_edited(self):
+        if self.anchors():
+            self.base_mode.setCurrentIndex(self.base_mode.findData('anchors'))
+        self.redraw()
+
+    def toggle_anchor(self, wl):
+        """A click in anchor mode: near an anchor (3 nm) removes it, elsewhere adds one."""
+        now = list(self.anchors())
+        near = [a for a in now if abs(a - wl) <= 3]
+        self.set_anchors([a for a in now if a not in near] if near else now + [round(float(wl), 1)])
+
     def _base_fields(self):
         mode = self.base_mode.currentData()
-        self.zero_wl.setEnabled(mode != 'none')
+        self.zero_wl.setEnabled(mode not in ('none', 'anchors'))
         self.zero_wl2.setEnabled(mode in ('range', 'line'))
 
     def _processing_fields(self):
@@ -2454,7 +2491,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
                 'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
-                'col_map', 'col_rev', 'line_w', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'col_map', 'col_rev', 'line_w', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
@@ -2470,7 +2507,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             pass
         for name, w in (('variable', self.k_var), ('fit', self.k_fit)):   # their groups keep the others in step
             v = s.value(f'options/{name}')
-            if isinstance(v, (list, tuple)) and len(v) == len(w.state()):
+            if isinstance(v, (list, tuple)) and 2 <= len(v) <= len(w.state()):
                 w.set_state([str(x).lower() == 'true' if x in ('true', 'false') else x for x in v])
                 w.group.push(w)
         for name in self.SETTINGS:
@@ -2613,7 +2650,10 @@ fill, legend name. <b>Styles</b> (Text &amp; axes): a saved look, applied with o
 <b>Blank</b>: right-click a spectrum &gt; Use as the blank of the ticked spectra: subtracted everywhere (plots, Analysis,
 map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation (Scan mode of the Eclipse) a grey fill;
 "2nd derivative panel below" under the spectra.
-<br><br><b>Fits</b>: Consecutive (A → B → C) - mathematically the same curve as two exponentials, so the numbers fit
+<br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
+them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
+mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>Fits</b>: "fixed" holds parameters at a value (C=0, k=0.1), shown as (fixed) in the results. Consecutive (A → B → C) - mathematically the same curve as two exponentials, so the numbers fit
 equally; it is the chemistry that says which applies, and the rates may be either way round. Custom equation: any
 function of x, with starting values after ";" (a*exp(-k*x)+c ; k=0.1). 95 % confidence band (Plot section).
 <b>Compare models…</b>: every model on one series, ranked by AICc. <b>k vs concentration…</b>: the fitted rates

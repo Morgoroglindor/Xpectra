@@ -12,6 +12,10 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'fixed': 'fixo', 'Anchors': 'Âncoras', 'Through them': 'Por elas', 'Anchor points': 'Pontos âncora',
+    'Straight lines': 'Linhas retas', 'Smooth curve': 'Curva suave',
+    'Click the plot to add or remove anchors': 'Clicar no gráfico para pôr ou tirar âncoras',
+    'Keep it where I dragged it': 'Manter onde arrastei',
     '&Edit': '&Editar', '&Graph': '&Gráfico', '&Undo': '&Desfazer', '&Redo': '&Refazer',
     '&Simple math on spectra…': '&Matemática com espectros…', '&Dilution correction…': 'Correção de &diluição…',
     'Clear the &blanks of the ticked spectra': 'Limpar os &brancos dos espectros marcados',

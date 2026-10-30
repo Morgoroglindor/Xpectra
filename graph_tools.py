@@ -90,6 +90,13 @@ def draw_annotations(c, items):
             inset._parent_panel = ax                        # for the mouse: PlotCanvas._in
 
 
+def _place_legend(ax, leg, x, y):
+    """The legend's lower left corner at (x, y), shares of the plot box."""
+    leg.set_bbox_to_anchor((x, y), transform=ax.transAxes)
+    leg.set_loc('lower left')
+    leg.borderaxespad = 0
+
+
 def hit_annotation(c, items, panel, px, py, near=8):
     """The topmost annotation of `panel` within `near` pixels of (px, py), or None."""
     ax = c.panels[panel]
@@ -349,6 +356,10 @@ class LegendDialog(QtWidgets.QDialog):
         f.addRow('Place', self.place)
         self.frame = QtWidgets.QCheckBox('Frame around it'); self.frame.setChecked(o.get('legend_frame', True))
         f.addRow('', self.frame)
+        self.dragged = QtWidgets.QCheckBox('Keep it where I dragged it')
+        self.dragged.setChecked(bool(o.get('legend_xy')))
+        self.dragged.setEnabled(bool(o.get('legend_xy')))
+        f.addRow('', self.dragged)
         v.addLayout(f)
         box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                          QtWidgets.QDialogButtonBox.StandardButton.Cancel)
@@ -370,6 +381,8 @@ class LegendDialog(QtWidgets.QDialog):
                     self.win.series_colors.pop(lab, None)
         o = self.win.axis_opts[self.key]
         o['legend'] = self.place.currentData(); o['legend_frame'] = self.frame.isChecked()
+        if not self.dragged.isChecked():
+            o.pop('legend_xy', None)
         self.accept()
         self.win.redraw()
 
@@ -880,6 +893,7 @@ def run_batch(paths, opts, wavelengths, source, key, window, peak_range, fit_set
     """Every file through the same options. Returns (spectra header, rows, fits header, rows, errors):
     one row per spectrum (λmax, its height, the value at each wavelength); one row per fitted series and wavelength."""
     on, model, x_lo, x_hi = fit_settings[:4]
+    fixed = fit_settings[5] if len(fit_settings) > 5 else {}
     head = ['File', 'Spectrum', 'x', 'λmax (nm)', 'At λmax'] + [f'At {w:g} nm' for w in wavelengths]
     rows, fit_rows, errors = [], [], []
     names = list(fitting.MODELS[model][3]) if on else []
@@ -913,7 +927,7 @@ def run_batch(paths, opts, wavelengths, source, key, window, peak_range, fit_set
                 for j, w in enumerate(wavelengths):
                     xs = np.array([r[1] * unit_factor for r in sel], float)
                     ys = np.array([r[2][j] for r in sel], float)
-                    r = fitting.fit(model, xs, ys, x_lo, x_hi, x_unit)
+                    r = fitting.fit(model, xs, ys, x_lo, x_hi, x_unit, fixed)
                     vals = [v for p in names for v in (r.params.get(p, (None, None)) if r.ok else (None, None))]
                     fit_rows.append([name, group or '', w, r.n] + vals + [r.r2 if r.ok else None, r.error])
     return head, rows, fit_head, fit_rows, errors
@@ -1054,6 +1068,7 @@ class GraphTools:
         self.series_colors = {}                             # Analysis: series label -> colour
         self._arrow_from = None
         self._grabbed = None
+        self._legend_grab = None
         self._undo, self._redo = [], []
         self._last_state = None
         self._restoring = False
@@ -1090,7 +1105,8 @@ class GraphTools:
             c.on_context = lambda i, x, y, c=c, key=key: self._plot_menu(key, c, i, x, y)
             c.on_grab = lambda i, e, c=c, key=key: self._grab(key, c, i, e)
             c.on_release = lambda i, e, c=c, key=key: self._release(key, c, i, e)
-            c.on_pre_click = lambda i, x, y, key=key: self._arrow_end(key, i, x, y)
+            c.on_pre_click = lambda i, x, y, key=key: self._arrow_end(key, i, x, y) or self._anchor_click(key, x)
+            c.on_drag = lambda e, c=c: self._drag_legend(c, e)
             c.on_dblclick = lambda i, e, c=c, key=key: self._edit_at(key, c, i, e)
             c.on_outer_dblclick = lambda e, c=c, key=key: self.open_axes(key, c)
 
@@ -1113,6 +1129,8 @@ class GraphTools:
         m.addAction('Text here…', lambda: self.add_annotation('text', key, panel, x, y))
         m.addAction('Arrow from here (then click its end)', lambda: self.add_annotation('arrow', key, panel, x, y))
         m.addAction('Picture here…', lambda: self.add_annotation('image', key, panel, x, y))
+        if key == 'spectra':
+            m.addAction(f'Baseline anchor at {x:.4g}', lambda: self.toggle_anchor(x))
         m.addSeparator()
         m.addAction('Axes and titles…', lambda: self.open_axes(key, c))
         m.addAction('Legend…', lambda: self.open_legend(key, c))
@@ -1167,15 +1185,45 @@ class GraphTools:
             self.redraw()
         return True
 
+    def _anchor_click(self, key, x):
+        if key != 'spectra' or not self.anchor_pick.isChecked():
+            return False
+        self.toggle_anchor(x)
+        return True
+
+    def _drag_legend(self, c, e):
+        """The legend follows the mouse, its lower left corner kept as a share of the plot box."""
+        if not self._legend_grab:
+            return
+        ax, leg, fx, fy, px, py = self._legend_grab[:6]
+        bb = ax.get_window_extent()
+        x, y = fx + (e.x - px) / bb.width, fy + (e.y - py) / bb.height
+        self._legend_grab[6:] = [x, y]
+        _place_legend(ax, leg, x, y)
+        c.draw_idle()
+
     def _grab(self, key, c, panel, e):
-        """A press on an annotation starts moving it (instead of a zoom box)."""
-        it = hit_annotation(c, self.annots[key], panel, e.x, e.y)
+        """A press on an annotation or the legend starts moving it (instead of a zoom box)."""
+        it = hit_annotation(c, self.annots[key], panel, e.x, e.y) if e.button == 1 else None
+        if it is None and e.button == 1:
+            for ax in c.panels + list(c.twins.values()):
+                leg = ax.get_legend()
+                if leg is not None and leg.get_window_extent().contains(e.x, e.y):
+                    box = leg.get_window_extent().transformed(ax.transAxes.inverted())
+                    self._legend_grab = [ax, leg, box.x0, box.y0, e.x, e.y]
+                    return True
         if it is None or e.button != 1:
             return False
         self._grabbed = (it, e.xdata, e.ydata, e.x, e.y)
         return True
 
     def _release(self, key, c, panel, e):
+        if self._legend_grab:
+            grab, self._legend_grab = self._legend_grab, None
+            if len(grab) > 6:
+                self.axis_opts[key]['legend_xy'] = [float(grab[6]), float(grab[7])]
+                self.redraw()
+            return
         if not self._grabbed:
             return
         it, x0, y0, px, py = self._grabbed
@@ -1266,9 +1314,38 @@ class GraphTools:
                     t.set_text(names[t.get_text()])
             if o.get('legend', 'auto') != 'auto':
                 leg.set_loc(o['legend'])
+            if o.get('legend_xy') and ax in c.panels:
+                _place_legend(ax, leg, *o['legend_xy'])
             if not o.get('legend_frame', True):
                 leg.set_frame_on(False)
+        if self.base_mode.currentData() == 'anchors':
+            self.check_anchors()
+        if key == 'spectra' and self.base_mode.currentData() == 'anchors':   # where the baseline was taken
+            for ax in c.panels:
+                ax.plot(self.anchors(), [0] * len(self.anchors()), '^', color=theme.T['muted'], ms=7, mec='none',
+                        transform=ax.get_xaxis_transform(), clip_on=False, zorder=20, label='_nolegend_',
+                        scalex=False, scaley=False)
         draw_annotations(c, self.annots[key])
+
+    def check_anchors(self):
+        """An anchor in the masked region of only some spectra gives those a different baseline (jumps in a series):
+        say so. Returns [(anchor, spectra without a value there)]."""
+        traces = [t for t in self.all_traces() if isinstance(t, cary_reader.Trace)]
+        plain = spectra.Options(mask_over=self.mask_over.isChecked())
+        out = []
+        for a in self.anchors():
+            n = 0
+            for t in traces:
+                x, y = spectra.processed(t, plain)
+                m = (x >= a - spectra.BASE_HALF) & (x <= a + spectra.BASE_HALF) & np.isfinite(y)
+                n += not m.any()
+            if n:
+                out.append((a, n))
+        if out:
+            what = ', '.join(f'{a:g} nm ({n} of {len(traces)} spectra)' for a, n in out)
+            self.statusBar().showMessage(f'Anchor with no data, left out there: {what}. Move it to a region all the '
+                                         f'spectra have, or their baselines differ.', 15000)
+        return out
 
     # ---------------------------------------------------------------------------------------- dialogs from the menus
     def open_axes(self, key=None, c=None):

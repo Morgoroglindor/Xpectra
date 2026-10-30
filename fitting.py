@@ -168,6 +168,7 @@ class FitResult:
     x_unit: str = 'min'
     shared: tuple = ()                                      # parameters fitted in common with other series (global fit)
     cov: object = None                                      # covariance of the parameters (for the confidence band)
+    fixed: tuple = ()                                       # parameters held at a given value, not fitted
 
     @property
     def ok(self):
@@ -201,7 +202,7 @@ class FitResult:
 
     @property
     def n_params(self):
-        return len(self.params)
+        return len(self.params) - len(self.fixed)
 
     def information(self):
         """(AIC, AICc, BIC) from the residuals (least squares with normal errors): lower is better. AICc needs more
@@ -233,7 +234,8 @@ class FitResult:
 
     def undetermined(self):
         """Parameters the data do not pin down: an error larger than the value (too many parameters for the data)."""
-        return [n for n, (v, e) in self.params.items() if not (math.isfinite(e) and abs(e) < abs(v))]
+        return [n for n, (v, e) in self.params.items()
+                if n not in self.fixed and not (math.isfinite(e) and abs(e) < abs(v))]
 
     def summary(self, unit=None):
         """'k = 0.0123 ± 0.0004 min⁻¹ · t½ = 56.4 ± 1.8 min · R² = 0.998' (unit: the x unit, e.g. 'min')."""
@@ -243,7 +245,8 @@ class FitResult:
         parts = []
         for name, (v, e) in self.params.items():
             suffix = f' {u}⁻¹' if u and name.startswith('k') else ''
-            parts.append(f'{_label(name)} = {_num(v, e)}{suffix}')
+            parts.append(f'{_label(name)} = {v:.4g}{suffix} (fixed)' if name in self.fixed
+                         else f'{_label(name)} = {_num(v, e)}{suffix}')
         for name, (v, e) in self.derived().items():
             parts.append(f'{name} = {_num(v, e)}{" " + u if u else ""}')
         parts.append(f'R² = {self.r2:.4f}')
@@ -269,8 +272,25 @@ def _num(v, e):
     return f'{v:.{d}f} ± {e:.{d}f}'
 
 
-def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min'):
-    """Fit y(x) to MODELS[model] using the finite points inside [x_lo, x_hi]."""
+def parse_fixed(text):
+    """'C=0, k=0.1' -> {'C': 0.0, 'k': 0.1}; a decimal comma needs a semicolon between them. ValueError if unreadable."""
+    out = {}
+    for part in text.replace(';', '|').split('|') if ';' in text else text.split(','):
+        if not part.strip():
+            continue
+        name, eq, v = part.partition('=')
+        try:
+            if not eq or not name.strip():
+                raise ValueError
+            out[name.strip()] = float(v.strip().replace(',', '.'))
+        except ValueError:
+            raise ValueError(f'cannot read "{part.strip()}": write name=value, e.g. C=0') from None
+    return out
+
+
+def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min', fixed=None):
+    """Fit y(x) to MODELS[model] using the finite points inside [x_lo, x_hi]; fixed: {parameter: value} held, not
+    fitted (names the model does not have are ignored)."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     m = np.isfinite(x) & np.isfinite(y)
     if x_lo is not None:
@@ -281,8 +301,13 @@ def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min'):
     o = np.argsort(x, kind='stable'); x, y = x[o], y[o]
     _label_, _f, f, names = MODELS[model]
     res = FitResult(model, n=len(x), x_unit=x_unit)
-    if len(x) < len(names) + 1:
-        res.error = f'{len(x)} points: a {MODELS[model][0].lower()} fit needs at least {len(names) + 1}'
+    fixed = {n: float(v) for n, v in (fixed or {}).items() if n in names}
+    res.fixed = tuple(n for n in names if n in fixed)
+    if len(fixed) == len(names):
+        res.error = 'every parameter is fixed: nothing to fit'
+        return res
+    if len(x) < len(names) - len(fixed) + 1:
+        res.error = f'{len(x)} points: a {MODELS[model][0].lower()} fit needs at least {len(names) - len(fixed) + 1}'
         return res
     if np.ptp(x) == 0:
         res.error = 'all points at the same x'
@@ -290,7 +315,10 @@ def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min'):
     try:
         with np.errstate(over='ignore', invalid='ignore'), warnings.catch_warnings():
             warnings.simplefilter('ignore', OptimizeWarning)    # no errors estimated: shown as such, and flagged
-            p, cov = _fit(model, f, x, y)                       # (trial rates far off overflow on the way)
+            if fixed:
+                p, cov = _fit_fixed(model, f, names, fixed, x, y)
+            else:
+                p, cov = _fit(model, f, x, y)                   # (trial rates far off overflow on the way)
     except (RuntimeError, ValueError, FloatingPointError) as e:
         res.error = f'the fit did not converge ({e.__class__.__name__})'
         return res
@@ -303,6 +331,44 @@ def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min'):
     res.r2 = 1 - float(np.sum(resid ** 2)) / ss if ss > 0 else math.nan
     res.rmse = float(np.sqrt(np.mean(resid ** 2)))
     return res
+
+
+def _fit_fixed(model, f, names, fixed, x, y):
+    """The free parameters only; starts from the fit with all free, then from a spread of rates. Returns the full
+    parameter vector and a covariance with zeros for the fixed ones."""
+    free = [i for i, n in enumerate(names) if n not in fixed]
+    full = np.array([fixed.get(n, 0.0) for n in names], float)
+
+    def g(xv, *q):
+        p = full.copy()
+        p[free] = q
+        return f(xv, *p)
+    starts = []
+    try:
+        starts.append(list(np.asarray(_fit(model, f, x, y)[0], float)[free]))
+    except (RuntimeError, ValueError, FloatingPointError):
+        pass
+    span = float(np.ptp(x)) or 1.0
+    size = float(np.max(np.abs(y))) or 1.0
+    for k in np.geomspace(0.1, 30, 8) / span:
+        starts.append([k if names[i].startswith('k') else size for i in free])
+    starts.append([1.0] * len(free))
+    best = None
+    for p0 in starts:
+        try:
+            q, c = curve_fit(g, x, y, p0=p0, maxfev=20000)
+        except (RuntimeError, ValueError, FloatingPointError, ZeroDivisionError):
+            continue
+        sse = float(np.sum((y - g(x, *q)) ** 2))
+        if math.isfinite(sse) and np.all(np.isfinite(q)) and (best is None or sse < best[0]):
+            best = (sse, q, c)
+    if best is None:
+        raise RuntimeError('no start converged')
+    p = full.copy()
+    p[free] = best[1]
+    cov = np.zeros((len(names), len(names)))
+    cov[np.ix_(free, free)] = best[2]
+    return p, cov
 
 
 def _fit(model, f, x, y):
@@ -420,17 +486,18 @@ def _fit(model, f, x, y):
 
 
 # ------------------------------------------------------------------------------------------------ global fits
-def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
+def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min', fixed=None):
     """Fit several series at once with the parameters named in `shared` common to all of them (e.g. one rate k for
     every cell, or one pKa for every wavelength) and the others their own. datasets: [(x, y)]. Returns a FitResult per
     series; shared parameters carry the same value and error in each, and R² is each series' own.
     Starting values: each series fitted alone, the shared ones their median."""
-    shared = tuple(p for p in shared if p in MODELS[model][3])
+    fixed = {n: float(v) for n, v in (fixed or {}).items() if n in MODELS[model][3]}
+    shared = tuple(p for p in shared if p in MODELS[model][3] and p not in fixed)
     if not shared or len(datasets) < 2:
-        return [fit(model, x, y, x_lo, x_hi, x_unit) for x, y in datasets]
+        return [fit(model, x, y, x_lo, x_hi, x_unit, fixed) for x, y in datasets]
     names = MODELS[model][3]
     f = MODELS[model][2]
-    alone = [fit(model, x, y, x_lo, x_hi, x_unit) for x, y in datasets]
+    alone = [fit(model, x, y, x_lo, x_hi, x_unit, fixed) for x, y in datasets]
     if not all(r.ok for r in alone):
         bad = [i + 1 for i, r in enumerate(alone) if not r.ok]
         out = []
@@ -439,7 +506,7 @@ def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
             r2.error = f'global fit needs every series to fit alone first (series {bad} did not)'
             out.append(r2)
         return out
-    own = [p for p in names if p not in shared]
+    own = [p for p in names if p not in shared and p not in fixed]
     data = []
     for x, y in datasets:
         x, y = np.asarray(x, float), np.asarray(y, float)
@@ -457,7 +524,7 @@ def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
         common = dict(zip(shared, v[:len(shared)]))
         out, k = [], len(shared)
         for _ in data:
-            d = dict(common); d.update(zip(own, v[k:k + len(own)])); k += len(own)
+            d = dict(common); d.update(zip(own, v[k:k + len(own)])); d.update(fixed); k += len(own)
             out.append([d[p] for p in names])
         return out
 
@@ -478,8 +545,8 @@ def fit_global(model, datasets, shared, x_lo=None, x_hi=None, x_unit='min'):
     errs = unpack(err)
     results = []
     for (x, y), ps, es in zip(data, unpack(sol.x), errs):
-        r = FitResult(model, n=len(x), x_unit=x_unit, shared=shared)
-        r.params = {p: (float(v), float(e)) for p, v, e in zip(names, ps, es)}
+        r = FitResult(model, n=len(x), x_unit=x_unit, shared=shared, fixed=tuple(n for n in names if n in fixed))
+        r.params = {p: (float(v), 0.0 if p in fixed else float(e)) for p, v, e in zip(names, ps, es)}
         resid_i = y - f(x, *ps)
         ss = float(np.sum((y - y.mean()) ** 2))
         r.r2 = 1 - float(np.sum(resid_i ** 2)) / ss if ss > 0 else math.nan

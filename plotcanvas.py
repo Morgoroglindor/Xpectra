@@ -39,6 +39,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.on_context = None                              # on_context(panel, x, y): a right click without a drag
         self.on_grab = None                                 # on_grab(panel, event) -> True: the press is taken (moving
         self.on_release = None                              #   an annotation); on_release(panel, event) when let go
+        self.on_drag = None                                 # on_drag(event): the mouse moving while something is taken
         self.on_pre_click = None                            # on_pre_click(panel, x, y) -> True: the click is used up
         self.on_dblclick = None                             # on_dblclick(panel, event) -> True: used, no zoom reset
         self.on_outer_dblclick = None                       # on_outer_dblclick(event): double-click outside the plot box
@@ -184,6 +185,10 @@ class PlotCanvas(FigureCanvasQTAgg):
             self.on_hover(e.xdata, e.ydata)
         if self.on_hover_xy:
             self.on_hover_xy(i, e.xdata, e.ydata)
+        if getattr(self, '_grabbing', False):
+            if self.on_drag:
+                self.on_drag(e)
+            return
         if not self._press:
             return
         btn, pi, px, py, x0, y0, xl, yl = self._press

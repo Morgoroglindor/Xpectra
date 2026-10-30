@@ -135,6 +135,10 @@ class FitControls(QtWidgets.QWidget):
         h.addWidget(self.custom)
         h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
         h.addWidget(QtWidgets.QLabel('shared')); h.addWidget(self.share)
+        self.fix = QtWidgets.QLineEdit(); self.fix.setPlaceholderText('none, e.g. C=0'); self.fix.setFixedWidth(110)
+        self.fix.setToolTip('Parameters held at a value instead of fitted, e.g. C=0 or C=0, k=0.1\n'
+                            '(the names shown in the results; with a decimal comma separate them by ;)')
+        h.addWidget(QtWidgets.QLabel('fixed')); h.addWidget(self.fix)
         self.group = groups()[1]
         self.group.add(self)
         self._fill_share()
@@ -144,6 +148,7 @@ class FitControls(QtWidgets.QWidget):
         self.custom.editingFinished.connect(self._model_changed)
         self.share.currentIndexChanged.connect(self._changed)
         self.lo.editingFinished.connect(self._changed); self.hi.editingFinished.connect(self._changed)
+        self.fix.editingFinished.connect(self._changed)
         self._formula()
 
     def _fill_share(self, keep=''):
@@ -179,6 +184,16 @@ class FitControls(QtWidgets.QWidget):
         self.custom_error = ''
         return fitting.PKA_MODELS[self.npka.value()] if key == 'pka' else key
 
+    def fixed(self):
+        """{parameter: value} typed in "fixed"; {} (and shown in red) when it cannot be read."""
+        try:
+            self.fix.setStyleSheet('')
+            return fitting.parse_fixed(self.fix.text())
+        except ValueError as e:
+            self.fix.setStyleSheet('color: #C62828;')
+            self.fix.setToolTip(str(e))
+            return {}
+
     def _formula(self):
         self.model.setToolTip(fitting.MODELS[self.model_key()][1])
         on = self.model.currentData() == 'pka'
@@ -194,11 +209,12 @@ class FitControls(QtWidgets.QWidget):
 
     def state(self):
         return (self.on.isChecked(), self.model_key(), self.lo.text(), self.hi.text(),
-                self.share.currentData() or '')
+                self.share.currentData() or '', self.fix.text())
 
     def set_state(self, state):
         on, model, lo, hi = state[:4]
         share = state[4] if len(state) > 4 else ''
+        self.fix.setText(str(state[5]) if len(state) > 5 else '')
         for w in (self.on, self.model, self.lo, self.hi, self.npka, self.custom):
             w.blockSignals(True)
         self.on.setChecked(bool(on))
@@ -222,10 +238,10 @@ class FitControls(QtWidgets.QWidget):
                 return float(t.replace(',', '.'))
             except ValueError:
                 return None
-        on, model, lo, hi, share = self.state()
+        on, model, lo, hi, share, _fix = self.state()
         if self.custom_error:
             on = False
-        return on, model, num(lo), num(hi), tuple(p for p in share.split(',') if p)
+        return on, model, num(lo), num(hi), tuple(p for p in share.split(',') if p), self.fixed()
 
 
 PAPER_MARKS = (('s', True), ('o', False), ('^', True), ('D', False), ('v', True), ('o', True))
@@ -237,6 +253,7 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
     paper: journal style - dark grey markers (filled square, open circle, ...) without lines, fits solid red."""
     on, model, lo, hi = fit_settings[:4]
     shared = fit_settings[4] if len(fit_settings) > 4 else ()
+    fixed = fit_settings[5] if len(fit_settings) > 5 else {}
     arrays = [(label, col, np.asarray(x, float), np.asarray(y, float)) for label, col, x, y in series]
     marks = {}
     for k, (label, col, x, y) in enumerate(arrays):
@@ -252,9 +269,9 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
     if not on or not arrays:
         return []
     if shared and len(arrays) > 1:
-        fits = fitting.fit_global(model, [(x, y) for _l, _c, x, y in arrays], shared, lo, hi, x_unit)
+        fits = fitting.fit_global(model, [(x, y) for _l, _c, x, y in arrays], shared, lo, hi, x_unit, fixed)
     else:
-        fits = [fitting.fit(model, x, y, lo, hi, x_unit) for _l, _c, x, y in arrays]
+        fits = [fitting.fit(model, x, y, lo, hi, x_unit, fixed) for _l, _c, x, y in arrays]
     out = []
     for k, ((label, col, x, y), r) in enumerate(zip(arrays, fits)):
         out.append((label, r))

@@ -37,12 +37,12 @@ from version import __version__
 
 APP_NAME = 'Spectra viewer'
 FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
-          '*.fdsw *.FDSW *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;Sessions (*.spvs);;All files (*)')
+          '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
 PEAK_HEADER = ['Spectrum', 'Type', 'λmax (nm)', 'Value at λmax', 'Value at cursor', 'Peaks (nm)']
-KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'))
+KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'), ('cd', 'CD'), ('ht', 'HT voltage'))
 MAX_PANELS = 8                                              # Panel per series: at most this many panels
 SERIES_MAPS = ('Blues', 'Reds', 'Greens', 'Oranges', 'Purples', 'Greys', 'YlOrBr', 'PuRd')   # a kinetics run's cells
 MANY_LINES = 40                                             # more spectra than this: drawn as one collection (fast)
@@ -641,6 +641,11 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                     'reacao / controle - on one wavelength axis.\n'
                                     'Abs + Ex + Em: all normalised on one plot: absorption black, excitation a grey\n'
                                     'fill, emission orange.')
+        self.ht_limit = spin(100, 1200, 800, 25, 0, ' V', 90)
+        self.ht_limit.setToolTip('CD: readings where the detector voltage (HT) is above this are masked (with Mask cutoff /\n'
+                                 'scatter): too little light reaches it, so the signal is noise or an artefact. Check the\n'
+                                 "limit in your instrument's manual; tick the file's HT channel to see it.")
+        self.ht_limit.valueChanged.connect(lambda *_: self.redraw())
         self.d2_panel = QtWidgets.QCheckBox('2nd derivative panel below')
         self.d2_panel.setToolTip('The 2nd derivative of the same spectra under them (Savitzky-Golay, the window and order\n'
                                  'of Smoothing & derivative), on the same wavelength axis')
@@ -761,7 +766,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             return w_
         sections = (
             ('Display', True, [('Display', self.mode), ('Stack spacing', self.offset), ('Layout', self.layout_mode),
-                               ('', self.legend_on), ('', self.mask_over), ('', self.d2_panel)]),
+                               ('', self.legend_on), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('', self.d2_panel)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
             ('Text & axes', True, [('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
@@ -1097,7 +1102,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                     child = QtWidgets.QTreeWidgetItem([self._trace_text(t)])
                     child.setData(0, ROLE_TRACE, t)
                     child.setFlags(child.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-                    derived = isinstance(t, cary_reader.Column) and t.absorbance   # the run's own time traces: off
+                    derived = (isinstance(t, cary_reader.Column) and t.absorbance   # the run's own time traces: off
+                               or getattr(t, 'channel_off', False))                 # a JASCO's HT and Abs channels too
                     child.setCheckState(0, QtCore.Qt.CheckState.Unchecked if derived else QtCore.Qt.CheckState.Checked)
                     child.setIcon(0, swatch(self.colors[id(t)]))
                     child.setToolTip(0, 'Double-click the colour to change it')
@@ -1379,7 +1385,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                zero_wl2=self.zero_wl2.value(), anchors=self.anchors(),
                                anchor_curve=self.anchor_curve.currentData(),
                                normalize=self.mode.currentIndex() == 1, norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
-                               mask_over=self.mask_over.isChecked())
+                               mask_over=self.mask_over.isChecked(), ht_limit=self.ht_limit.value())
 
     def anchors(self):
         """The anchor wavelengths typed or picked."""
@@ -1685,6 +1691,10 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             else:
                 found = spectra.find_peaks(x, y, self.prom_pct.value(), lo, hi,
                                            min_prominence=0 if opts.deriv else spectra.MIN_PROMINENCE)
+                if t.kind == 'cd':                          # CD bands go both ways: the strongest first
+                    found = sorted(found + [(w, -v) for w, v in spectra.find_peaks(
+                        x, -y, self.prom_pct.value(), lo, hi, min_prominence=spectra.MIN_PROMINENCE)],
+                        key=lambda p: -abs(p[1]))
                 lm = found[0] if found else spectra.lambda_max(x, y, lo, hi)      # the highest band
             pk = found if self.peaks_on.isChecked() else []
             at = spectra.abs_at(x, y, self.cursor_wl, self.cursor_win.value()) if self.cursor_wl is not None else math.nan
@@ -2537,7 +2547,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
                 'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
-                'col_map', 'col_rev', 'line_w', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'col_map', 'col_rev', 'line_w', 'ht_limit', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
@@ -2699,6 +2709,9 @@ map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>Circular dichroism</b>: JASCO .jws files (J-715, J-720, J-815) and their text exports open with a trace per
+channel: CD ticked, HT and absorbance ready to tick. CD readings above the HT limit (Display section) are masked. Peaks are
+marked both ways. Right-click a solvent's spectrum &gt; Use as the blank to subtract it.
 <br><br><b>Excluding points</b> (Analysis tab, Points and fit tools, or right-click a point): an excluded point stays
 visible as a cross but leaves the fits and Compare models. <b>Global fit of the whole spectra</b> (same section, or the Map
 tab): A → B (→ C (→ D)) over every wavelength at once on the map's series, giving the rates, each species' spectrum and

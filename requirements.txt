@@ -6,3 +6,4 @@ scipy==1.18.1
 matplotlib==3.11.2
 pillow==13.0.0
 openpyxl==3.1.5
+olefile==0.47

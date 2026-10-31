@@ -18,7 +18,7 @@ scans, which it matched to the last digit):
     lines (collection time, operator, software, parameter list, method log). The next trace's header follows.
 The headers between are not decoded: the reader finds each run of points and checks that a name follows it.
 The Cary Eclipse writes the same container (its "Data mode: Fluorescence" text says what the trace is); checked against
-its CSV exports too. Trace.kind is 'absorbance' or 'fluorescence'.
+its CSV exports too. Trace.kind is 'absorbance', 'fluorescence', 'cd' or 'ht' (JASCO circular dichroism: read_jasco).
 """
 import csv
 import datetime as _dt
@@ -30,8 +30,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx')   # what the viewer opens
-BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw')
+EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx', '.jws')   # what the viewer opens
+BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.jws')
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
 MIN_POINTS = 10                                             # shorter float runs are header values, not a scan
@@ -70,7 +70,12 @@ class Trace:
 
     @property
     def kind(self):
-        """'fluorescence' (Cary Eclipse: 'Data mode  Fluorescence') or 'absorbance'."""
+        """'fluorescence' (Cary Eclipse: 'Data mode  Fluorescence'), 'absorbance', or from a JASCO: 'cd', 'ht'."""
+        mode = self.info.get('Y Mode', '')
+        if mode.startswith('CD'):
+            return 'cd'
+        if mode.startswith('HT'):
+            return 'ht'
         return 'fluorescence' if self.info.get('Data mode', '').lower().startswith(('fluor', 'phosph', 'biolum', 'chemi')) \
             or 'intensity' in self.info.get('Y Mode', '').lower() else 'absorbance'
 
@@ -114,6 +119,8 @@ class Trace:
     @property
     def describe(self):
         """'UV-vis', 'Fluor. emission, Ex 445 nm', 'Fluor. excitation, Em 520 nm'."""
+        if self.kind in ('cd', 'ht'):
+            return {'cd': 'CD', 'ht': 'HT voltage'}[self.kind]
         if self.kind != 'fluorescence':
             return 'UV-vis'
         mode = self.scan_mode.lower() or 'emission'
@@ -131,7 +138,7 @@ class Trace:
     def label(self):
         """'file' for a file with one spectrum, 'file: sample7' when the file holds several."""
         stem = os.path.splitext(self.file_name)[0]
-        return f'{stem}: {self.name}' if self.count > 1 else stem
+        return f'{stem}: {self.name}' if self.count > 1 and self.name != stem else stem
 
     def sorted(self):
         """x ascending, y alongside (for interpolation)."""
@@ -196,6 +203,12 @@ def read(path):
     """Read a .DSW / .BSW file, a Cary .csv export or a plain CSV table (CaryFile, or TableFile for a kinetics table).
     Raises ValueError when the file is none of these."""
     ext = os.path.splitext(path)[1].lower()
+    if ext in ('.jws', '.txt', '.csv', '.dat'):
+        f = read_jasco(path)
+        if f is not None:
+            return f
+    if ext == '.jws':
+        raise ValueError(f'{os.path.basename(path)}: not a JASCO file this program knows')
     if ext == '.xlsx':
         table = read_excel(path)
         if isinstance(table, TableFile):
@@ -522,6 +535,129 @@ def _table_rows(rows, comma, path, lines):
                 for k, h in enumerate(head[1:], 1)]
     raise ValueError(f'Not a Cary file, and the first column ("{first}") is neither time (tempo_min, time) '
                      'nor wavelength (wavelength_nm, lambda)')
+
+
+# ------------------------------------------------------------------------------------------------ JASCO (circular dichroism)
+JWS_OLD = b'L~S '                                           # Spectra Manager I (J-715, J-720)
+JWS_OLE = b'\xd0\xcf\x11\xe0'                               # Spectra Manager II (J-815): an OLE compound file
+JWS_CHANNELS = {0x10000103: 'CD (mdeg)', 0x1001: 'HT (V)', 0x2001: 'Abs'}  # the channel codes of a J-815's DataInfo
+_OLD_DEFAULT = ('CD (mdeg)', 'HT (V)', 'Abs')               # the old format's channels: not labelled, always in this order
+
+
+def read_jasco(path):
+    """A JASCO file: .jws (both generations), or its text export (.txt / .csv, 'TITLE ... ORIGIN JASCO ... XYDATA').
+    CaryFile with a Trace per channel; None when the file is not one (the other readers try it)."""
+    with open(path, 'rb') as fh:
+        head = fh.read(400)
+        if head.startswith(JWS_OLD):
+            return _channels_file(path, *_jws_old(head + fh.read()))
+        if head.startswith(JWS_OLE):
+            return _channels_file(path, *_jws_ole(path))
+    if head[:5] == b'TITLE' and b'JASCO' in head:
+        return _channels_file(path, *_jasco_text(path))
+    return None
+
+
+def _jws_old(raw):
+    """Spectra Manager I: channels and points at byte 128, first and last x and the step after them; the data, 32-bit
+    floats channel after channel, end the file."""
+    channels, n = struct.unpack_from('<ii', raw, 128)
+    x0, x1 = struct.unpack_from('<dd', raw, 136)
+    size = channels * n * 4
+    if not (0 < channels <= 8 and n > 1 and 0 < size <= len(raw) - 136):
+        raise ValueError('Not a JASCO spectrum (unexpected header)')
+    data = np.frombuffer(raw, '<f4', channels * n, len(raw) - size).astype(float)
+    x = np.linspace(x0, x1, n)
+    return None, x, [(_OLD_DEFAULT[c] if c < len(_OLD_DEFAULT) else f'Channel {c + 1}', data[c * n:(c + 1) * n])
+                     for c in range(channels)], {}
+
+
+def _jws_ole(path):
+    """Spectra Manager II: streams DataInfo (channels, points, x range, channel codes) and Y-Data (as above)."""
+    import olefile
+    with olefile.OleFileIO(path) as ole:
+        if not (ole.exists('DataInfo') and ole.exists('Y-Data')):
+            raise ValueError('A JASCO file without a spectrum (a batch or a method?)')
+        info = ole.openstream('DataInfo').read()
+        y = ole.openstream('Y-Data').read()
+    channels, n = struct.unpack_from('<L', info, 12)[0], struct.unpack_from('<L', info, 20)[0]
+    x0, x1 = struct.unpack_from('<dd', info, 24)
+    if not (0 < channels <= 8 and n > 1 and len(y) >= channels * n * 4):
+        raise ValueError('Not a JASCO spectrum (unexpected header)')
+    codes = struct.unpack_from(f'<{channels}L', info, 48)
+    data = np.frombuffer(y, '<f4', channels * n).astype(float)
+    x = np.linspace(x0, x1, n)
+    return None, x, [(JWS_CHANNELS.get(codes[c], f'Channel {c + 1}'), data[c * n:(c + 1) * n]) for c in range(channels)], {}
+
+
+_JASCO_UNIT = re.compile(r'^\s*(CD|HT|ABSORBANCE|ABS)\b\s*\[?\s*([^\]]*)\]?', re.I)
+
+
+def _unit_label(text):
+    m = _JASCO_UNIT.match(text)
+    if not m:
+        return text.strip() or 'Signal'
+    what = m.group(1).upper()
+    if what.startswith('ABS'):
+        return 'Abs'
+    return f'{what} ({m.group(2).strip() or ("mdeg" if what == "CD" else "V")})'
+
+
+def _jasco_text(path):
+    """The text export: 'NAME<sep>value' rows, XYDATA, then x and the channels; separator tab or ; and, as the PC's
+    language has it, a decimal comma. Anything after the numbers is text."""
+    with open(path, newline='', encoding='latin-1') as fh:
+        lines = fh.read().splitlines()
+    sep = ';' if ';' in lines[0] else '\t' if '\t' in lines[0] else ','
+    head = {}
+    i = 0
+    for i, line in enumerate(lines):
+        if line.strip() == 'XYDATA':
+            break
+        k, _, v = line.partition(sep)
+        head[k.strip()] = v.strip()
+    else:
+        raise ValueError('A JASCO text file without XYDATA')
+    rows = []
+    for line in lines[i + 1:]:
+        cells = line.split(sep)
+        try:
+            rows.append([float(c.replace(',', '.')) for c in cells if c.strip()])
+        except ValueError:
+            break
+        if not cells or not rows[-1]:
+            rows.pop()
+            break
+    if len(rows) < 2:
+        raise ValueError('A JASCO text file without data')
+    a = np.array([r[:len(rows[0])] for r in rows if len(r) >= len(rows[0])], float)
+    names = [head.get('YUNITS', 'CD [mdeg]')] + [head.get(f'Y{k}UNITS', f'Channel {k}') for k in range(2, a.shape[1])]
+    return (head.get('TITLE') or None, a[:, 0], [(_unit_label(names[c]), a[:, c + 1]) for c in range(a.shape[1] - 1)],
+            {'date': head.get('DATE', ''), 'time': head.get('TIME', ''), 'lines': lines[:i]})
+
+
+def _channels_file(path, title, x, channels, extra):
+    """A Trace per channel, named by the file; only the first ticked at the start. The HT voltage goes with the CD, for
+    masking where the detector is out of its range."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    name = title or stem
+    info = {'X Mode': 'Nanometers'}
+    d, t = extra.get('date', ''), extra.get('time', '')
+    m = re.match(r'(\d\d)/(\d\d)/(\d\d)$', d)                 # yy/mm/dd
+    if m and t:
+        info['Collection Time'] = f'{m.group(3)}/{m.group(2)}/20{m.group(1)} {t}'
+    traces = []
+    for k, (unit, y) in enumerate(channels):
+        tr = Trace(name if k == 0 else f'{name} {unit.split(" ")[0]}', x.copy(), np.array(y, float),
+                   list(extra.get('lines', [])), {**info, 'Y Mode': unit}, path, k, len(channels))
+        tr.channel_off = k > 0
+        traces.append(tr)
+    ht = next((tr for tr in traces if tr.kind == 'ht'), None)
+    if ht is not None:
+        for tr in traces:
+            if tr is not ht:
+                tr.ht = ht
+    return CaryFile(path, traces, [])
 
 
 # ------------------------------------------------------------------------------------------------ the text

@@ -12,6 +12,7 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'CD: HT limit': 'CD: limite de HT', 'HT voltage': 'Tensão HT',
     'Points and fit tools': 'Pontos e ferramentas de ajuste', 'Click a point to exclude it from the fits': 'Clicar num ponto para excluí-lo dos ajustes',
     'Include all the points': 'Incluir todos os pontos', 'Global fit of the whole spectra…': 'Ajuste global dos espectros inteiros…',
     'Global kinetics…': 'Cinética global…', '&Global kinetics of the map (whole spectrum)…': 'Cinética &global do mapa (espectro inteiro)…',

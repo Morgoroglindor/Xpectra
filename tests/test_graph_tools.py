@@ -459,3 +459,75 @@ def test_inner_filter(app, dsw_file, fbsw_file):
     uv2 = type(uv)('dark', x, np.full_like(x, 5.0))
     assert np.isnan(spectra.inner_filter(fl, xs, uv2)).all()
     w.close()
+
+
+def _jws_old_bytes(x0, x1, channels):
+    import struct
+    n = len(channels[0])
+    head = bytearray(1784)
+    head[:4] = b'L~S '
+    struct.pack_into('<ii', head, 128, len(channels), n)
+    struct.pack_into('<ddd', head, 136, x0, x1, (x1 - x0) / (n - 1))
+    return bytes(head) + b''.join(np.asarray(c, '<f4').tobytes() for c in channels)
+
+
+def test_jasco_old_jws_and_text(app, tmp_path):
+    import cary_reader
+    import spectra
+    import spectra_viewer
+    x = np.arange(700.0, 199.0, -1)
+    cd = 10 * np.exp(-((x - 400) / 30) ** 2) - 6 * np.exp(-((x - 300) / 20) ** 2)
+    ht = 300 + 700 * (x < 220)
+    p = tmp_path / 'pH_7.jws'
+    p.write_bytes(_jws_old_bytes(700, 200, [cd, ht]))
+    f = cary_reader.read(str(p))
+    assert [t.kind for t in f.traces] == ['cd', 'ht'] and f.traces[0].name == 'pH_7'
+    assert f.traces[0].y_label == 'CD (mdeg)' and f.traces[1].y_label == 'HT (V)'
+    assert f.traces[0].x[0] == 700 and np.allclose(f.traces[0].y, cd, atol=1e-4)
+    x2, y2 = spectra.processed(f.traces[0], spectra.Options())
+    assert np.isnan(y2[x2 < 220]).all() and np.isfinite(y2[x2 >= 220]).all()    # masked by HT, not by a solvent cutoff
+    assert np.isfinite(spectra.processed(f.traces[0], spectra.Options(ht_limit=1100))[1]).all()
+    for sep, dec, ext in (('\t', '.', 'txt'), (';', ',', 'csv')):
+        rows = ''.join(f'{a:.4f}{sep}{b:.5f}{sep}{c:.3f}\n'.replace('.', dec) for a, b, c in zip(x, cd, ht))
+        q = tmp_path / f'exp.{ext}'
+        q.write_text(sep.join(['TITLE', 'pH_5']) + f'\nORIGIN{sep}JASCO\nDATE{sep}26/10/05\nTIME{sep}19:45:45\n'
+                     f'XUNITS{sep}NANOMETERS\nYUNITS{sep}CD [mdeg]\nY2UNITS{sep}HT [V]\nXYDATA\n' + rows + 'trailing text\n',
+                     encoding='latin-1')
+        g = cary_reader.read(str(q))
+        assert g.traces[0].name == 'pH_5' and g.traces[0].kind == 'cd' and len(g.traces[0].x) == len(x)
+        assert g.traces[0].collected.year == 2026 and g.traces[0].collected.day == 5
+    w = spectra_viewer.MainWindow([str(p)])
+    w.redraw_now()
+    assert [t.kind for t in w.all_traces()] == ['cd']                           # HT there, not ticked
+    assert w.spec_plot.ax.get_ylabel() == 'CD (mdeg)'
+    wls = [r[1] for r in [w.peaks_table()[1][0]]]
+    assert wls
+    rows = [r for r in w.peaks_table()[1]]
+    assert '300' in str(rows[0]) and '400' in str(rows[0])                       # the negative band is marked too
+    w.close()
+    with pytest.raises(ValueError):
+        (tmp_path / 'bad.jws').write_bytes(b'nothing here')
+        cary_reader.read(str(tmp_path / 'bad.jws'))
+
+
+REAL = 'E:/B4Beet/pH_7.jws'
+
+
+@pytest.mark.skipif(not __import__('os').path.isfile(REAL), reason='drive E: not plugged in')
+def test_real_jasco_files_match_their_exports():
+    import io
+    import tempfile
+    import zipfile
+    import cary_reader
+    a = cary_reader.read(REAL).traces
+    b = cary_reader.read('E:/B4Beet/pH7.txt').traces
+    assert np.allclose(a[0].y, b[0].y, atol=1e-3) and np.allclose(a[1].y, b[1].y, atol=1e-2) and np.allclose(a[0].x, b[0].x)
+    z = zipfile.ZipFile('E:/Dicroismo_fabio_J815.zip')
+    stem = 'Fabio/2024/agosto/06/exp1/WireBeet-3'
+    with tempfile.TemporaryDirectory() as d:
+        z.extract(stem + '.jws', d); z.extract(stem + '.csv', d)
+        j = cary_reader.read(f'{d}/{stem}.jws').traces
+        c = cary_reader.read(f'{d}/{stem}.csv').traces
+    assert [t.kind for t in j] == ['cd', 'ht', 'absorbance'] == [t.kind for t in c]
+    for u, v in zip(j, c):
+        assert np.allclose(u.y, v.y, atol=2e-3) and np.allclose(u.x, v.x)

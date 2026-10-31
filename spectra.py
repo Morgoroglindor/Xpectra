@@ -40,6 +40,7 @@ class Options:
     norm_lo: float = 250.0
     norm_hi: float = 800.0
     mask_over: bool = True                                  # leave out unusable regions: cutoff() / scatter_regions()
+    ht_limit: float = 800.0                                 # CD: above this detector voltage (V) the reading is not used
 
 
 OVER_RANGE = 9.9                                            # the Cary writes 10.0 where no light gets through
@@ -107,6 +108,8 @@ def _scatter_tail(x, y, region, away):
 def masked(trace, x, y):
     """Boolean mask of the points left out: below the solvent cutoff (absorbance); in a scatter region or saturated
     (fluorescence)."""
+    if getattr(trace, 'kind', 'absorbance') in ('cd', 'ht'):  # (CD: by its HT voltage, in _processed)
+        return np.zeros(len(x), bool)
     if getattr(trace, 'kind', 'absorbance') == 'fluorescence':
         m = y >= SATURATED                                  # the detector at its ceiling: the top is not measured
         regions = scatter_regions(trace)
@@ -141,6 +144,10 @@ def _processed(trace, opts):
     y = y.copy()
     if opts.mask_over:
         y[masked(trace, x, y)] = np.nan
+        ht = trace.__dict__.get('ht')                       # CD: too little light reaches the detector above the limit
+        if ht is not None and trace.kind == 'cd':
+            hx, hy = ht.sorted()
+            y[np.interp(x, hx, hy) > opts.ht_limit] = np.nan
     blank = trace.__dict__.get('blank')                     # the solvent / blank scan of this spectrum
     if blank is not None:
         bx, by = blank.sorted()

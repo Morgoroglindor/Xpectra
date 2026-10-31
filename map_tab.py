@@ -35,7 +35,8 @@ class MapTab(QtWidgets.QWidget):
         v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(8, 8, 8, 8)
         bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
         bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
-        h = QtWidgets.QHBoxLayout(bar); h.setContentsMargins(8, 6, 8, 6)
+        rows = QtWidgets.QVBoxLayout(bar); rows.setContentsMargins(8, 6, 8, 6); rows.setSpacing(4)
+        h = QtWidgets.QHBoxLayout(); rows.addLayout(h)
         h.addWidget(QtWidgets.QLabel('Spectra'))
         self.choice = QtWidgets.QComboBox(); self.choice.setMinimumWidth(150)
         self.choice.setToolTip('Which ticked spectra make the map: one kind (UV-vis or fluorescence) and, in multi-cell\n'
@@ -55,6 +56,8 @@ class MapTab(QtWidgets.QWidget):
                               '(for derivatives, with RdBu_r or coolwarm). Logarithmic: weak and strong bands together\n'
                               '(fluorescence, EEM; from 1/1000 of the highest value).')
         h.addWidget(self.scale)
+        h.addStretch(1)
+        h = QtWidgets.QHBoxLayout(); rows.addLayout(h)      # (two rows: the window must fit a laptop screen)
         h.addWidget(QtWidgets.QLabel('Between spectra'))
         self.between = QtWidgets.QComboBox(); self.between.addItems(['Steps', 'Interpolated'])
         self.between.setToolTip('Steps: each spectrum is a band of the map. Interpolated: smooth between neighbours.')
@@ -71,6 +74,10 @@ class MapTab(QtWidgets.QWidget):
         b.setToolTip('Singular value decomposition of the map: how many species, their spectra and their profiles')
         b.clicked.connect(self.open_svd)
         h.addWidget(b)
+        g = QtWidgets.QPushButton('Global kinetics…')
+        g.setToolTip('A → B → C over all the wavelengths at once: the rates and the spectrum of each species')
+        g.clicked.connect(self.open_global)
+        h.addWidget(g)
         b = QtWidgets.QPushButton('pKa (whole spectrum)…')
         b.setToolTip('pKa from all the wavelengths of a titration at once (the map should run up the pH)')
         b.clicked.connect(self.open_pka)
@@ -294,6 +301,23 @@ class MapTab(QtWidgets.QWidget):
                             spectra.variable_label(source, key), '', self)
         except ValueError as e:
             self.win.statusBar().showMessage(str(e), 6000); return
+        theme.register_window(dlg)
+        dlg.exec()
+
+    def open_global(self):
+        if len(self.values) < 4:
+            self.win.statusBar().showMessage('The map needs four spectra or more of a kinetics run', 5000); return
+        source, key = self.picker.state()
+        source = spectra.resolve_source(self._selected(self.win.all_traces()), source)
+        if not spectra.variable_label(source, key).startswith('Time'):
+            self.win.statusBar().showMessage('The map must run up the time for a kinetics fit (choose it above the map)', 7000)
+            return
+        from analysis_dialogs import GlobalKineticsDialog
+        opts = self.win.options()
+        sel = self._selected(self.win.all_traces())
+        dlg = GlobalKineticsDialog(self.choice.currentText() or 'the map', self.values * self.win.time_factor_named(),
+                                   self.grid, self.Z, self.win.k_tunit.currentData(),
+                                   spectra.y_label(sel[0], opts) if sel else '', self)
         theme.register_window(dlg)
         dlg.exec()
 

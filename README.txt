@@ -161,6 +161,10 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.10.0: analysis.global_kinetics + GlobalKineticsDialog (variable projection; every rate order listed with its share of
+    negative absorbance; SLOWEST_RATE: a rate at that limit is reported as a drift); points excluded from fits
+    (k_excluded, draw_series excluded=, in time-unit-free x); spectra.inner_filter + InnerFilterDialog (trace.ife, ife_path);
+    the window fits a laptop screen (fit_to_screen, two-row bars, combos sized to a minimum, notes wrapped).
   0.9.1: fitting.fit(fixed=...) and FitControls "fixed" (_fit_fixed: curve_fit on the free parameters, zeros in the
     covariance); spectra.anchor_baseline (mode 'anchors', Options.anchors / anchor_curve; toggle_anchor by clicks);
     the legend dragged through PlotCanvas.on_grab / on_drag / on_release, kept as axis_opts legend_xy (box shares).

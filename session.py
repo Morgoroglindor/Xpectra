@@ -76,7 +76,7 @@ def state(win, path):
         except ValueError:                                  # another drive
             rel = None
         files.append({'path': p, 'relative': rel})
-    ticked, colours, curves, factors, blanks = [], {}, {}, {}, {}
+    ticked, colours, curves, factors, blanks, inner = [], {}, {}, {}, {}, {}
     for ch in win._leaves():
         obj = ch.data(0, ROLE_TRACE)
         w = _where(win, obj)
@@ -95,13 +95,17 @@ def state(win, path):
             where = _where(win, obj.blank)
             if where is not None:
                 blanks[name] = where
+        if obj.__dict__.get('ife') is not None:
+            where = _where(win, obj.ife)
+            if where is not None:
+                inner[name] = [where, obj.__dict__.get('ife_path', 1.0)]
     mt = win.map_tab
     ref = getattr(win, 'ref_trace', None)
     return {
         'format': FORMAT, 'app': 'Spectra viewer',
         'files': files, 'ticked': ticked, 'colours': colours, 'curves': curves, 'factors': factors, 'blanks': blanks,
         'axis_opts': win.axis_opts, 'legend_names': win.legend_names, 'annotations': win.annots,
-        'series_colors': win.series_colors,
+        'series_colors': win.series_colors, 'excluded': win.k_excluded, 'inner_filter': inner,
         'options': {n: value_of(getattr(win, n)) for n in tuple(win.SETTINGS) + EXTRA},
         'variable': list(win.k_var.state()), 'fit': list(win.k_fit.state()),
         'reference': _where(win, ref) if ref is not None else None,
@@ -178,6 +182,11 @@ def load(win, path):
             if k in target:
                 target[k] = v
     win.series_colors = d.get('series_colors', {})
+    win.k_excluded = d.get('excluded', {})
+    for key, (v, path_cm) in d.get('inner_filter', {}).items():
+        e, b = entry([int(x) for x in key.split('/')]), entry(v)
+        if e is not None and b is not None:
+            e.ife, e.ife_path = b, float(path_cm)
     win.tree.blockSignals(True)
     try:
         for ch in win._leaves():

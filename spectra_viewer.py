@@ -375,6 +375,12 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         self._actions(); self._menu(); self._toolbar(); self._statusbar()
         self._build()
         self.connect_plots()
+        for box in self.findChildren(QtWidgets.QComboBox):  # a long entry (or file name) must not widen the window
+            box.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(max(box.minimumContentsLength(), 9))
+            box.view().setMinimumWidth(box.view().sizeHintForColumn(0) + 28)
+        for label in (self.k_note, self.map_tab.note, self.map_tab.info):   # nor a long note
+            label.setWordWrap(True)
         self._set_custom_text(); self._sync_aspect_combo()
         theme.listeners.append(self._retheme)
         self._load_settings()
@@ -491,6 +497,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         a = am.addAction('&Bands of the selected spectrum…'); a.triggered.connect(lambda: self.open_bands())
         a = am.addAction('&Components (SVD) of the map…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_svd))
         a = am.addAction('&pKa of the map (whole spectrum)…'); a.triggered.connect(lambda: self._on_map(self.map_tab.open_pka))
+        a = am.addAction('&Global kinetics of the map (whole spectrum)…')
+        a.triggered.connect(lambda: self._on_map(self.map_tab.open_global))
         a = am.addAction('&Arrhenius / Eyring of the analysis fits…'); a.triggered.connect(self.open_arrhenius)
         a = am.addAction('Rate against c&oncentration…'); a.triggered.connect(self.open_rate)
         a = am.addAction('Compare the fit &models…'); a.triggered.connect(self.open_compare)
@@ -539,6 +547,25 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         sb.addPermanentWidget(self.st_mouse)
 
     # ------------------------------------------------------------------------------------------ layout
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, '_fitted', False):
+            self._fitted = True
+            self.fit_to_screen()
+
+    def fit_to_screen(self):
+        """The whole window on the screen it opens on (a saved or default size may be larger than this one)."""
+        screen = self.screen() or QtWidgets.QApplication.primaryScreen()
+        if screen is None or self.isMaximized():
+            return
+        a = screen.availableGeometry()
+        frame = self.frameGeometry().size() - self.size()    # title bar and borders
+        w, h = min(self.width(), a.width() - frame.width()), min(self.height(), a.height() - frame.height())
+        self.resize(w, h)
+        x = min(max(self.x(), a.x()), a.right() - w - frame.width())
+        y = min(max(self.y(), a.y()), a.bottom() - h - frame.height())
+        self.move(max(x, a.x()), max(y, a.y()))
+
     def _build(self):
         split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
@@ -565,7 +592,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                               ('Close', 'Close the selected files (Ctrl+W)', self.close_selected)):
             b = QtWidgets.QPushButton(text); b.setToolTip(tip); b.clicked.connect(fn); row.addWidget(b)
         lay.addLayout(row)
-        self.hide_blanks = QtWidgets.QCheckBox('Hide the cell blanks (Cell1 Blank, …) from plots and tables')
+        self.hide_blanks = QtWidgets.QCheckBox('Hide the cell blanks')
+        self.hide_blanks.setToolTip('Leave the cell blanks (Cell1 Blank, …) out of plots and tables')
         self.hide_blanks.setChecked(True)
         self.hide_blanks.toggled.connect(lambda *_: self.redraw())
         lay.addWidget(self.hide_blanks)
@@ -776,7 +804,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
 
         vs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical); vs.setChildrenCollapsible(False)
         self.spec_plot = PlotCanvas()
-        self.spec_plot.on_click = self.set_cursor
+        self.spec_plot.on_click = self._plot_clicked
         self.spec_plot.on_hover = self._hover
         self.spec_plot.on_reset = self.redraw
         self.spec_plot.on_view_changed = self._axes_from_plot
@@ -905,11 +933,30 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             w_ = QtWidgets.QWidget(); h_ = QtWidgets.QHBoxLayout(w_); h_.setContentsMargins(0, 0, 0, 0)
             h_.addWidget(a); h_.addWidget(QtWidgets.QLabel(sep)); h_.addWidget(b); h_.addStretch(1)
             return w_
+        b_arr = QtWidgets.QPushButton('Arrhenius / Eyring…')
+        b_arr.setToolTip('The fitted rate of each series against the temperature you type: Ea, A, ΔH‡, ΔS‡, ΔG‡')
+        b_arr.clicked.connect(self.open_arrhenius)
+        b_rate = QtWidgets.QPushButton('k vs concentration…')
+        b_rate.setToolTip('The fitted rates against the concentration of each series: k₂ and the order')
+        b_rate.clicked.connect(self.open_rate)
+        b_cmp = QtWidgets.QPushButton('Compare models…')
+        b_cmp.setToolTip('Fit a series with every model and rank them by AICc (fit quality against number of parameters)')
+        b_cmp.clicked.connect(self.open_compare)
+        b_glob = QtWidgets.QPushButton('Global fit of the whole spectra…')
+        b_glob.setToolTip('A → B → C over all the wavelengths at once: the rates and the spectrum of each species')
+        b_glob.clicked.connect(lambda: self._on_map(self.map_tab.open_global))
+        self.k_mask = QtWidgets.QCheckBox('Click a point to exclude it from the fits')
+        self.k_mask.setToolTip('While ticked, a click on a point of this plot leaves it out of the fits (shown as a cross);\n'
+                               'a click on a cross brings it back. Right-click a point does the same.')
+        b_inc = QtWidgets.QPushButton('Include all the points')
+        b_inc.clicked.connect(self.include_all_points)
         sections = (
             ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win)]),
             ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
             ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
-            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_band)]))
+            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_band)]),
+            ('Points and fit tools', True, [('', self.k_mask), ('', b_inc), ('', b_arr), ('', b_rate), ('', b_cmp),
+                                            ('', b_glob)]))
         bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
         bar.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
         g = QtWidgets.QVBoxLayout(bar); g.setContentsMargins(6, 6, 6, 6); g.setSpacing(4)
@@ -929,16 +976,6 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         frow = QtWidgets.QHBoxLayout()
         self.k_fit = FitControls()
         frow.addWidget(self.k_fit); frow.addSpacing(12)
-        b = QtWidgets.QPushButton('Arrhenius / Eyring…')
-        b.setToolTip('The fitted rate of each series against the temperature you type: Ea, A, ΔH‡, ΔS‡, ΔG‡')
-        b.clicked.connect(self.open_arrhenius)
-        frow.addWidget(b)
-        b = QtWidgets.QPushButton('k vs concentration…')
-        b.setToolTip('The fitted rates against the concentration of each series: k₂ and the order')
-        b.clicked.connect(self.open_rate); frow.addWidget(b)
-        b = QtWidgets.QPushButton('Compare models…')
-        b.setToolTip('Fit a series with every model and rank them by AICc (fit quality against number of parameters)')
-        b.clicked.connect(self.open_compare); frow.addWidget(b)
         frow.addStretch(1)
         lv.addLayout(frow)
         lv.addWidget(note)
@@ -1396,6 +1433,10 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         self.redraw()
 
     # ------------------------------------------------------------------------------------------ cursor, zoom
+    def _plot_clicked(self, wl):
+        self._cursor_before = self.cursor_wl                # a double-click's first click takes this back
+        self.set_cursor(wl)
+
     def set_cursor(self, wl, from_spin=False):
         self.cursor_wl = None if wl is None else float(wl)
         if not from_spin:
@@ -2115,9 +2156,13 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                 series.append((self.column_name(col, cols), self.colors.get(id(col), COLORS[0]), col.x, y))
             k += 1
         unit = xlab[xlab.find('(') + 1:xlab.find(')')] if '(' in xlab else ''
+        f_time = self._time_factor(traces)
+        self._kin_factor = {s[0]: f_time for s in series[:len(series) - len([c_ for c_ in cols if not c_.is_wavelength])]}
+        masks = {s[0]: self.point_mask(s[0], s[2]) for s in series}
         self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked(),
                                                     ax_res=ax_res if series else None, paper=self.paper(),
-                                                    band=self.k_band.isChecked())
+                                                    band=self.k_band.isChecked(), excluded=masks)
+        n_out = sum(int(m.sum()) for m in masks.values())
         self._kin_series = series
         self._kin_unit = unit
         if canvas is None:
@@ -2150,7 +2195,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             if not traces:
                 msg = 'Tick the spectra of a series in the list, or open a kinetics table (CSV: time, values)'
             elif not wls:
-                msg = ('Choose a wavelength for the plot: type one or more above (e.g. 450, 520),\n'
+                msg = ('Choose a wavelength for the plot: add one or more under Wavelengths, on the right,\n'
                        'or click the spectra in the Spectra tab and press "Use in analysis".\n'
                        'Then, if you like, limit the time / pH / condition range with "only from … to".')
             else:
@@ -2179,6 +2224,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         no_eps = sorted(set(no_eps), key=float)
         self.k_note.setText(i18n.tr(note) + (f'   {missing} spectra have no value for x and are left out of the plot.'
                                     if missing else '')
+                            + (f'   {n_out} points excluded from the fits (crosses).' if n_out else '')
                             + (f'   Type ε for {", ".join(no_eps)} nm (Wavelengths) to plot it as a concentration.'
                                if no_eps else ''))
 
@@ -2653,6 +2699,12 @@ map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>Excluding points</b> (Analysis tab, Points and fit tools, or right-click a point): an excluded point stays
+visible as a cross but leaves the fits and Compare models. <b>Global fit of the whole spectra</b> (same section, or the Map
+tab): A → B (→ C (→ D)) over every wavelength at once on the map's series, giving the rates, each species' spectrum and
+its concentration. The same curves fit whichever rate goes to which step, so every order is listed with how much negative
+absorbance its spectra would need: choose by that and by the chemistry. <b>Inner-filter correction</b> (Edit menu):
+F × 10^((A_ex + A_em) / 2) from the matching UV-vis spectrum, for a centre-read 1 cm cell; unreliable above about A = 0.3.
 <br><br><b>Fits</b>: "fixed" holds parameters at a value (C=0, k=0.1), shown as (fixed) in the results. Consecutive (A → B → C) - mathematically the same curve as two exponentials, so the numbers fit
 equally; it is the chemistry that says which applies, and the rates may be either way round. Custom equation: any
 function of x, with starting values after ";" (a*exp(-k*x)+c ; k=0.1). 95 % confidence band (Plot section).

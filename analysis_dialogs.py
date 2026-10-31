@@ -9,6 +9,7 @@ analysis_dialogs.py - windows for the analyses of analysis.py:
                     their distribution against pH, the fit at two wavelengths and the residual of each spectrum
 """
 import csv
+import math
 
 import numpy as np
 from PyQt6 import QtCore, QtWidgets
@@ -367,6 +368,158 @@ class PkaDialog(QtWidgets.QDialog):
             F = r.fractions(r.values)
             for i, val in enumerate(r.values):
                 w.writerow([f'{val:g}'] + [f'{F[i, k]:.6g}' for k in range(n + 1)])
+
+
+class GlobalKineticsDialog(QtWidgets.QDialog):
+    """A -> B (-> C (-> D)) fitted to the map's whole spectra: the rates, each species' spectrum and its share in time."""
+    STEPS = ((1, 'A → B'), (2, 'A → B → C'), (3, 'A → B → C → D'))
+
+    def __init__(self, title, times, grid, Z, unit, y_unit='', parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f'Global fit of {title}')
+        self.resize(1150, 780)
+        self.times, self.grid, self.Z = np.asarray(times, float), np.asarray(grid, float), np.asarray(Z, float)
+        self.unit, self.y_unit = unit, y_unit
+        v = QtWidgets.QVBoxLayout(self)
+        bar = QtWidgets.QHBoxLayout()
+        self.steps = QtWidgets.QComboBox()
+        for n, text in self.STEPS:
+            self.steps.addItem(text, n)
+        self.steps.setCurrentIndex(1)
+        t0, t1 = float(self.times.min()), float(self.times.max())
+        g0, g1 = float(self.grid.min()), float(self.grid.max())
+        self.tlo = _spin(t0, t1, t0, 0.5, 2, f' {unit}'); self.thi = _spin(t0, t1, t1, 0.5, 2, f' {unit}')
+        self.lo = _spin(g0, g1, g0, 5, 0, ' nm'); self.hi = _spin(g0, g1, g1, 5, 0, ' nm')
+        self.order = QtWidgets.QComboBox()
+        self.order.setToolTip('The same curves fit whichever rate goes to which step: each order gives different species '
+                              'spectra. Listed with the negative absorbance they would need, least first.')
+        for w in (QtWidgets.QLabel('Mechanism'), self.steps, QtWidgets.QLabel('time from'), self.tlo, QtWidgets.QLabel('to'),
+                  self.thi, QtWidgets.QLabel('wavelengths'), self.lo, QtWidgets.QLabel('–'), self.hi,
+                  QtWidgets.QLabel('rates in order'), self.order):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        self.plot = PlotCanvas()
+        v.addWidget(self.plot, 1)
+        self.text = QtWidgets.QLabel(); self.text.setWordWrap(True)
+        self.text.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(self.text)
+        buttons = QtWidgets.QDialogButtonBox()
+        b = buttons.addButton('Export CSV…', QtWidgets.QDialogButtonBox.ButtonRole.ActionRole); b.clicked.connect(self.export)
+        buttons.addButton(QtWidgets.QDialogButtonBox.StandardButton.Close).clicked.connect(self.accept)
+        v.addWidget(buttons)
+        self.steps.currentIndexChanged.connect(lambda *_: self.calculate())
+        for w in (self.tlo, self.thi, self.lo, self.hi):
+            w.valueChanged.connect(lambda *_: self.calculate())
+        self.order.currentIndexChanged.connect(lambda *_: self.show_order())
+        self.res = None
+        self.calculate()
+
+    def _data(self):
+        a, b = sorted((self.tlo.value(), self.thi.value()))
+        rows = (self.times >= a - 1e-9) & (self.times <= b + 1e-9)
+        c, d = sorted((self.lo.value(), self.hi.value()))
+        cols = (self.grid >= c) & (self.grid <= d)
+        return self.times[rows], self.grid[cols], self.Z[rows][:, cols]
+
+    def calculate(self):
+        t, g, Z = self._data()
+        n = self.steps.currentData()
+        self.fewer = None
+        try:
+            self.res = analysis.global_kinetics(t, g, Z, n)
+            if n > 1:
+                self.fewer = analysis.global_kinetics(t, g, Z, n - 1)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.res = None
+            self.plot.fig.clear(); self.plot.panels = []; self.plot.twins = {}
+            self.text.setText(str(e)); self.plot.draw_idle()
+            return
+        self.order.blockSignals(True)
+        self.order.clear()
+        for o in self.res.orders:
+            rates = ', '.join(f'{k:.3g}' for k, _e in o['rates'])
+            self.order.addItem(f'{rates} ({100 * o["negative"]:.1f} % negative)')
+        self.order.setCurrentIndex(0)
+        self.order.blockSignals(False)
+        self.show_order()
+
+    def show_order(self):
+        r = self.res
+        if r is None or self.order.currentIndex() < 0:
+            return
+        o = r.orders[self.order.currentIndex()]
+        f = self.plot.fig
+        f.clear(); self.plot.panels = []; self.plot.twins = {}
+        (a1, a2), (a3, a4) = f.subplots(2, 2)
+        names = 'ABCD'
+        for j in range(o['spectra'].shape[0]):
+            a1.plot(r.grid, o['spectra'][j], lw=1.5, label=names[j])
+            a2.plot(r.times, o['populations'][:, j], lw=1.5, label=names[j])
+        a1.axhline(0, color=theme.T['muted'], lw=0.6)
+        a1.set_xlabel('Wavelength (nm)'); a1.set_ylabel(self.y_unit or 'Signal'); a1.set_title("The species' spectra", fontsize=10)
+        a2.set_xlabel(f'Time from the first scan ({self.unit})'); a2.set_ylabel('Share'); a2.set_title('Their shares', fontsize=10)
+        a1.legend(fontsize=8); a2.legend(fontsize=8)
+        spread = np.ptp(r.data, axis=0)
+        picks = [int(np.argmax(spread))]
+        far = np.abs(r.grid - r.grid[picks[0]]) > 30
+        if far.any():
+            picks.append(int(np.flatnonzero(far)[np.argmax(spread[far])]))
+        for j in picks:
+            line, = a3.plot(r.times, r.data[:, j], 'o', ms=3, label=f'{r.grid[j]:.0f} nm')
+            a3.plot(r.times, r.fit[:, j], color=line.get_color(), lw=1.3)
+        a3.set_xlabel(f'Time ({self.unit})'); a3.set_ylabel(self.y_unit or 'Signal'); a3.legend(fontsize=8)
+        a3.set_title('The fit at the wavelengths that change most', fontsize=10)
+        res = r.data - r.fit
+        a4.plot(r.times, np.sqrt(np.mean(res ** 2, axis=1)), 'o-', ms=3, lw=1)
+        a4.set_xlabel(f'Time ({self.unit})'); a4.set_ylabel('rms residual'); a4.set_title('Residual of each spectrum', fontsize=10)
+        _style(f, (a1, a2, a3, a4))
+        f.set_layout_engine('constrained')
+        self.plot.draw_idle()
+        parts = [f'k{i + 1} = {fitting_num(k, e)} {self.unit}⁻¹ (t½ = {math.log(2) / k:.3g} {self.unit})'
+                 for i, (k, e) in enumerate(o['rates'])]
+        line = ' · '.join(parts) + f' · R² = {r.r2:.5f} · rms = {r.rmse:.3g}, {len(r.times)} spectra, {len(r.grid)} wavelengths'
+        notes = []
+        if r.at_limit:
+            notes.append('a rate is at the slow limit: that part is a steady drift over the run, not a step this run '
+                         'can time. Its rate and the spectra that depend on it mean little: measure longer, or use a '
+                         'narrower time range')
+        if len(r.orders) > 1:
+            gap = sorted(x['negative'] for x in r.orders)
+            if gap[1] - gap[0] < 0.02:
+                notes.append('the orders are about equally plausible by their spectra: the chemistry must decide')
+        if o['negative'] > 0.05:
+            notes.append(f'these spectra need {100 * o["negative"]:.0f} % negative absorbance: not physical as they stand')
+        if self.fewer is not None and r.rmse > 0.8 * self.fewer.rmse:
+            notes.append(f'barely better than one step fewer (rms {r.rmse:.3g} against {self.fewer.rmse:.3g})')
+        self.text.setText(line + ('\n⚠ ' + '; '.join(notes) if notes else ''))
+
+    def export(self):
+        if self.res is None:
+            return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Export the global fit', 'global_fit.csv', 'CSV (*.csv)')
+        if not path:
+            return
+        r, o = self.res, self.res.orders[self.order.currentIndex()]
+        with open(path, 'w', newline='', encoding='utf-8') as fh:
+            w = csv.writer(fh)
+            w.writerow(['rate', f'value ({self.unit}-1)', 'standard error'])
+            for i, (k, e) in enumerate(o['rates']):
+                w.writerow([f'k{i + 1}', k, e])
+            w.writerow([])
+            n = o['spectra'].shape[0]
+            w.writerow(['Wavelength (nm)'] + [f'spectrum {"ABCD"[j]}' for j in range(n)])
+            for i, g in enumerate(r.grid):
+                w.writerow([g] + [o['spectra'][j, i] for j in range(n)])
+            w.writerow([])
+            w.writerow([f'Time ({self.unit})'] + [f'share {"ABCD"[j]}' for j in range(n)])
+            for i, t in enumerate(r.times):
+                w.writerow([t] + list(o['populations'][i]))
+
+
+def fitting_num(v, e):
+    import fitting
+    return fitting._num(v, e)
 
 
 def _form(k, n):

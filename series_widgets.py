@@ -106,10 +106,11 @@ class FitControls(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        h = QtWidgets.QHBoxLayout(self); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
+        rows = QtWidgets.QVBoxLayout(self); rows.setContentsMargins(0, 0, 0, 0); rows.setSpacing(4)
+        h = QtWidgets.QHBoxLayout(); h.setSpacing(6); rows.addLayout(h)
         self.on = QtWidgets.QCheckBox('Fit')
         self.on.setToolTip('Fit each series to the model and draw the fitted curve (dashed)')
-        self.model = QtWidgets.QComboBox()
+        self.model = QtWidgets.QComboBox(); self.model.setMinimumContentsLength(22)
         for key, (label, formula, _f, _p) in fitting.MODELS.items():
             if fitting.pka_count(key) > 1:                  # one "pKa" entry; how many is the box beside it
                 continue
@@ -133,12 +134,15 @@ class FitControls(QtWidgets.QWidget):
                               'every cell, one pKa for every wavelength. "each its own" fits every series alone.')
         h.addWidget(self.on); h.addWidget(self.model); h.addWidget(self.npka_label); h.addWidget(self.npka)
         h.addWidget(self.custom)
+        h.addStretch(1)
+        h = QtWidgets.QHBoxLayout(); h.setSpacing(6); rows.addLayout(h)
         h.addWidget(QtWidgets.QLabel('x from')); h.addWidget(self.lo); h.addWidget(QtWidgets.QLabel('to')); h.addWidget(self.hi)
         h.addWidget(QtWidgets.QLabel('shared')); h.addWidget(self.share)
         self.fix = QtWidgets.QLineEdit(); self.fix.setPlaceholderText('none, e.g. C=0'); self.fix.setFixedWidth(110)
         self.fix.setToolTip('Parameters held at a value instead of fitted, e.g. C=0 or C=0, k=0.1\n'
                             '(the names shown in the results; with a decimal comma separate them by ;)')
         h.addWidget(QtWidgets.QLabel('fixed')); h.addWidget(self.fix)
+        h.addStretch(1)
         self.group = groups()[1]
         self.group.add(self)
         self._fill_share()
@@ -247,14 +251,22 @@ class FitControls(QtWidgets.QWidget):
 PAPER_MARKS = (('s', True), ('o', False), ('^', True), ('D', False), ('v', True), ('o', True))
 
 
-def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False, band=False):
+def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False, band=False, excluded=None):
     """Plot [(label, colour, x, y), ...] on ax with their fits (one at a time, or a global fit sharing parameters);
     with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only).
     paper: journal style - dark grey markers (filled square, open circle, ...) without lines, fits solid red."""
     on, model, lo, hi = fit_settings[:4]
     shared = fit_settings[4] if len(fit_settings) > 4 else ()
     fixed = fit_settings[5] if len(fit_settings) > 5 else {}
-    arrays = [(label, col, np.asarray(x, float), np.asarray(y, float)) for label, col, x, y in series]
+    arrays = []
+    for label, col, x, y in series:                         # points excluded: a cross, and out of the fit
+        x, y = np.asarray(x, float), np.array(y, float)
+        m = (excluded or {}).get(label)
+        if m is not None and m.any():
+            ax.plot(x[m], y[m], 'x', color='#E3120B' if not paper else theme.T['fig_fg'], ms=7, mew=1.5, zorder=5,
+                    label='_nolegend_')
+            y[m] = np.nan
+        arrays.append((label, col, x, y))
     marks = {}
     for k, (label, col, x, y) in enumerate(arrays):
         if paper:
@@ -264,8 +276,9 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
             ax.plot(x, y, m, color=grey, mfc=grey if filled else theme.T['fig_bg'], mec=grey, ms=5, mew=0.9, label=label,
                     zorder=3)
             continue
-        ax.plot(x, y, 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2, alpha=0.55 if on else 1.0,
-                label=label)
+        keep = np.isfinite(y)                               # (the line runs across an excluded point)
+        ax.plot(x[keep], y[keep], 'o-' if lines else 'o', color=col, ms=5, lw=1.0 if on else 1.2,
+                alpha=0.55 if on else 1.0, label=label)
     if not on or not arrays:
         return []
     if shared and len(arrays) > 1:

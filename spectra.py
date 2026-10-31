@@ -123,7 +123,8 @@ def processed(trace, opts):
     """(x ascending, y) after the display options; with opts.mask_over the masked() points are NaN. Kept with the
     trace for each set of options (a redraw asks for every spectrum several times: plot, table, series plot, map);
     the arrays are read-only - copy them to change them."""
-    key = (tuple(sorted(opts.__dict__.items())), id(trace.__dict__.get('blank')), trace.__dict__.get('factor', 1.0))
+    key = (tuple(sorted(opts.__dict__.items())), id(trace.__dict__.get('blank')), trace.__dict__.get('factor', 1.0),
+           id(trace.__dict__.get('ife')), trace.__dict__.get('ife_path', 1.0))
     cache = trace.__dict__.setdefault('_processed', {})
     if key not in cache:
         if len(cache) > 8:                                  # options change while you work: keep the recent ones
@@ -145,6 +146,8 @@ def _processed(trace, opts):
         bx, by = blank.sorted()
         y = y - np.interp(x, bx, by, left=np.nan, right=np.nan)
     y = y * trace.__dict__.get('factor', 1.0)               # the dilution correction
+    if trace.__dict__.get('ife') is not None:
+        y = y * inner_filter(trace, x, trace.ife, trace.__dict__.get('ife_path', 1.0))
     if opts.smooth_method != 'off' or opts.deriv:
         ok = np.isfinite(y)
         edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
@@ -167,6 +170,24 @@ def _processed(trace, opts):
 BASELINES = (('none', 'None'), ('point', 'At λ'), ('range', 'Mean over λ₁–λ₂'), ('line', 'Line λ₁ → λ₂'),
              ('anchors', 'Anchor points'))
 BASE_HALF = 2.0                                             # nm each side averaged at a 'line' end
+
+
+def inner_filter(trace, x, absorbance, path_cm=1.0):
+    """The inner-filter factor of a fluorescence scan at x: 10^((A_ex + A_em) / 2) (Lakowicz; a 1 cm cell read at its
+    centre), A from the UV-vis spectrum `absorbance`, scaled from its path to 1 cm; beyond its range the nearest value.
+    Emission scans: A_ex fixed, A_em along x; excitation scans the other way. NaN where A > 3 (no light gets through);
+    1 without the fixed wavelength."""
+    ax, ay = absorbance.sorted()
+    ok = np.isfinite(ay)
+    ax, ay = ax[ok], ay[ok] / path_cm
+    excitation_scan = (trace.scan_mode or '').lower().startswith('exc')
+    fixed = trace.emission if excitation_scan else trace.excitation
+    if fixed is None or not len(ax):
+        return 1.0
+    along = np.interp(x, ax, ay)
+    at_fixed = float(np.interp(fixed, ax, ay))
+    out = 10.0 ** ((np.clip(along, 0, None) + max(at_fixed, 0.0)) / 2)
+    return np.where((along > 3) | (at_fixed > 3), np.nan, out)
 
 
 def anchor_baseline(x, y, anchors, curve='linear'):

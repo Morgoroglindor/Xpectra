@@ -330,3 +330,132 @@ def test_legend_drag(app, dsw_file, tmp_path):
     d.dragged.setChecked(False); d.apply()
     assert 'legend_xy' not in w.axis_opts['spectra']
     w.close()
+
+
+def test_window_stays_on_the_screen(app, dsw_file):
+    import spectra_viewer
+    w = _run(dsw_file, 2)
+    from PyQt6 import QtWidgets
+    for box in w.findChildren(QtWidgets.QComboBox):                               # a long entry cannot widen the window
+        assert box.sizeAdjustPolicy() == QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+    w.resize(5000, 3000); w.move(900, 400); w.show(); app.processEvents()
+    w.fit_to_screen()
+    a = w.screen().availableGeometry()
+    assert w.x() >= a.x() and w.y() >= a.y()
+    assert w.width() <= max(a.width(), w.minimumSizeHint().width() + 1)
+    w.close()
+
+
+def test_exclude_points_from_fits(app, dsw_file):
+    import graph_tools
+    w = _run(dsw_file, 12)
+    w.k_wls.setValue([[450, None]]); w.tabs.setCurrentIndex(1)
+    w.k_tunit.setCurrentIndex(w.k_tunit.findData('h'))
+    w.k_fit.set_state((True, 'exp1', '', '', '')); w.k_fit.group.push(w.k_fit); w.redraw_now()
+    lab, r0 = w._kin_fits[0]
+    # spoil a point on the data as drawn: excluded it must not count
+    x = w._kin_series[0][2]; y = w._kin_series[0][3]
+    w.kin_plot.draw()
+    near = w.nearest_point(0, float(x[4]), float(y[4]))
+    assert near == (lab, pytest.approx(x[4]))
+    w.k_mask.setChecked(True)
+    assert w._point_click('kinetics', 0, float(x[4]), float(y[4])) is True
+    w.redraw_now()
+    assert w._kin_fits[0][1].n == r0.n - 1 and 'excluded' in w.k_note.text()
+    assert any(ln.get_marker() == 'x' for ln in w.kin_plot.ax.lines)
+    # the same point stays out in another time unit
+    w.k_tunit.setCurrentIndex(w.k_tunit.findData('min')); w.redraw_now()
+    assert w._kin_fits[0][1].n == r0.n - 1
+    w.k_tunit.setCurrentIndex(w.k_tunit.findData('h')); w.redraw_now()
+    w.undo(); w.undo() if w._kin_fits[0][1].n == r0.n - 1 else None
+    w.include_all_points(); w.redraw_now()
+    assert w._kin_fits[0][1].n == r0.n
+    assert w._point_click('spectra', 0, 1.0, 1.0) is False
+    w.close()
+
+
+def test_outlier_changes_the_fit_only_when_kept():
+    import series_widgets
+    import matplotlib.figure as mf
+    t = np.linspace(0, 10, 30)
+    y = np.exp(-0.5 * t)
+    y[10] += 0.5
+    ax = mf.Figure().add_subplot()
+    bad = series_widgets.draw_series(ax, [('s', '#000000', t, y)], (True, 'exp1', None, None), 'min')[0][1]
+    m = np.zeros(30, bool); m[10] = True
+    ax = mf.Figure().add_subplot()
+    good = series_widgets.draw_series(ax, [('s', '#000000', t, y)], (True, 'exp1', None, None), 'min', excluded={'s': m})[0][1]
+    assert good.r2 > 0.999 > bad.r2 and good.n == 29 and y[10] > 0.5          # the data themselves are not changed
+
+
+def _mix(k1, k2, noise=0.0005):
+    import analysis
+    g = np.arange(350.0, 700.0, 5)
+    t = np.linspace(0, 20, 41)
+    spec = np.array([0.5 * np.exp(-((g - 420) / 30) ** 2), 0.8 * np.exp(-((g - 490) / 30) ** 2),
+                     0.6 * np.exp(-((g - 560) / 40) ** 2)])
+    Z = analysis.sequential_populations(t, (k1, k2)) @ spec
+    return t, g, Z + np.random.default_rng(1).normal(0, noise, Z.shape), spec
+
+
+def test_global_kinetics_recovers_rates_and_spectra(app):
+    import analysis
+    from analysis_dialogs import GlobalKineticsDialog
+    p = analysis.sequential_populations(np.array([0.0, 1.0, 5.0]), (0.5, 0.5))
+    assert np.allclose(p.sum(axis=1), 1) and p[0, 0] == pytest.approx(1)
+    assert p[1, 1] == pytest.approx(0.5 * np.exp(-0.5), abs=1e-3)              # equal rates: k t e^(-k t)
+    t, g, Z, spec = _mix(0.8, 0.1)
+    r = analysis.global_kinetics(t + 3, g, Z, 2)
+    assert sorted(round(k, 2) for k, _e in r.rates) == [0.1, 0.8] and r.r2 > 0.999
+    assert len(r.orders) == 2 and r.orders[0]['negative'] <= r.orders[1]['negative']
+    true = next(o for o in r.orders if o['rates'][0][0] > 0.5)
+    assert np.allclose(true['spectra'], spec, atol=0.02)                        # the species' true spectra
+    other = next(o for o in r.orders if o is not true)
+    assert np.allclose(true['populations'] @ true['spectra'], other['populations'] @ other['spectra'], atol=1e-6)
+    assert analysis.global_kinetics(t, g, Z, 1).rmse > 3 * r.rmse               # one step is not enough
+    assert not r.at_limit
+    drift = np.outer(0.9 * np.exp(-0.8 * t) + 0.01 * t, spec[0]) + np.outer(0.5 * (1 - np.exp(-0.8 * t)), spec[1])
+    assert analysis.global_kinetics(t, g, drift, 2).at_limit                    # a steady drift is said to be one
+    Z2 = Z.copy(); Z2[3, 5] = np.nan                                            # a masked wavelength is left out
+    assert len(analysis.global_kinetics(t, g, Z2, 2).grid) == len(g) - 1
+    with pytest.raises(ValueError):
+        analysis.global_kinetics(t[:3], g, Z[:3], 2)
+    d = GlobalKineticsDialog('x', t, g, Z, 'h', 'Abs')
+    assert d.order.count() == 2 and 'k1' in d.text.text()
+    d.steps.setCurrentIndex(0); assert d.order.count() == 1
+    d.steps.setCurrentIndex(2); assert d.order.count() == 6
+    d.close()
+
+
+def test_inner_filter(app, dsw_file, fbsw_file):
+    import graph_tools
+    import spectra
+    import spectra_viewer
+    x = np.linspace(800.07, 199.95, 601)
+    y = 0.2 * np.exp(-((x - 445) / 40) ** 2) + 0.1 * np.exp(-((x - 570) / 40) ** 2)
+    w = spectra_viewer.MainWindow([dsw_file('uv.DSW', [('sample', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file()])
+    w.redraw_now()
+    fl = [t for t in w.all_traces() if t.kind == 'fluorescence'][0]
+    uv = [t for t in w.all_traces() if t.kind == 'absorbance'][0]
+    raw = np.array(spectra.processed(fl, w.options())[1])
+    xs = spectra.processed(fl, w.options())[0]
+    fl.ife, fl.ife_path = uv, 1.0
+    y2 = spectra.processed(fl, w.options())[1]
+    i = int(np.argmin(np.abs(xs - 570)))
+    a_ex = float(np.interp(fl.excitation, *uv.sorted()))
+    a_em = float(np.interp(570, *uv.sorted()))
+    assert y2[i] / raw[i] == pytest.approx(10 ** ((a_ex + a_em) / 2), rel=1e-6)
+    fl.ife_path = 2.0
+    assert spectra.processed(fl, w.options())[1][i] / raw[i] == pytest.approx(10 ** ((a_ex + a_em) / 4), rel=1e-6)
+    del fl.__dict__['ife'], fl.__dict__['ife_path']
+    d = graph_tools.InnerFilterDialog(w)
+    assert d.table.rowCount() == 1
+    d.combos[0].setCurrentIndex(1); d.apply()
+    assert fl.ife is uv
+    assert float(d.table.item(0, 3).text()) == pytest.approx(a_ex, rel=0.01)
+    d = graph_tools.InnerFilterDialog(w); assert d.combos[0].currentData() is uv; d.clear()
+    assert 'ife' not in fl.__dict__
+    # a solution that absorbs everything: no number at all
+    uv2 = type(uv)('dark', x, np.full_like(x, 5.0))
+    assert np.isnan(spectra.inner_filter(fl, xs, uv2)).all()
+    w.close()

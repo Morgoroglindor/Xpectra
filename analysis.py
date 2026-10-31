@@ -299,6 +299,104 @@ def spectral_pka(values, grid, Z, n_pka=1, starts=None):
                      1 - ss / tot if tot > 0 else math.nan, math.sqrt(ss / M.size))
 
 
+# ------------------------------------------------------------------------------------------------ global kinetics
+def sequential_populations(t, rates):
+    """A -> B -> ... first order: the share of each of the len(rates) + 1 species at times t (from 0), starting all as
+    the first (Bateman); nearly equal rates are nudged apart, which changes nothing that can be measured."""
+    t = np.asarray(t, float)
+    k = np.array(list(rates), float)
+    for i in range(len(k)):
+        for j in range(i):
+            if abs(k[i] - k[j]) < 1e-6 * max(abs(k[i]), abs(k[j]), 1e-30):
+                k[i] *= 1 + 1e-5 * (i - j)
+    n = len(k)
+    C = np.zeros((len(t), n + 1))
+    for j in range(n):                                      # species j decays with k[j]
+        total = np.zeros(len(t))
+        for i in range(j + 1):
+            d = np.prod([k[m] - k[i] for m in range(j + 1) if m != i])
+            total += np.exp(-k[i] * t) / d
+        C[:, j] = np.prod(k[:j]) * total
+    C[:, n] = 1 - C[:, :n].sum(axis=1)
+    return C
+
+
+@dataclass
+class GlobalKinetics:
+    rates: list                                             # [(k, error)], as fitted
+    orders: list                                            # [{'rates', 'spectra', 'populations', 'negative'}] best first
+    grid: np.ndarray                                        # the wavelengths used
+    times: np.ndarray                                       # from the first scan
+    fit: np.ndarray
+    data: np.ndarray
+    r2: float
+    rmse: float
+    at_limit: bool = False                                  # a rate at SLOWEST_RATE: a steady drift, not a step
+
+
+SLOWEST_RATE = 0.05                                         # per the length of the run (t½ about 14 runs)
+
+
+def global_kinetics(times, grid, Z, n_steps=2):
+    """A -> B (-> C (-> D)) over whole spectra (rows of Z at `times`): for each set of rates the species' spectra come from
+    linear least squares, and the rates are what makes the residual smallest over all wavelengths at once. Wavelengths
+    where any spectrum is NaN are left out. The same curves fit whichever rate belongs to which step, so `orders` holds
+    every assignment with the share of negative absorbance its spectra would need (a species cannot absorb less than
+    nothing): lowest first. Time zero is the first scan."""
+    import itertools
+    from scipy.optimize import least_squares
+    times = np.asarray(times, float)
+    order = np.argsort(times, kind='stable')
+    times = times[order] - times[order][0]
+    Z = np.asarray(Z, float)[order]
+    keep = np.all(np.isfinite(Z), axis=0)
+    g, M = np.asarray(grid)[keep], Z[:, keep]
+    if len(times) < n_steps + 3 or M.shape[1] < 2:
+        raise ValueError(f'needs at least {n_steps + 3} spectra sharing two wavelengths for {n_steps} steps')
+    span = float(times.max())
+    if span <= 0:
+        raise ValueError('all the spectra at the same time')
+
+    def resid(logk):
+        C = sequential_populations(times, np.exp(logk))
+        S, *_ = np.linalg.lstsq(C, M, rcond=None)
+        return (M - C @ S).ravel()
+    slowest = np.log(SLOWEST_RATE / span)                   # slower than this is a drift: the run cannot time it
+    grid_k = np.log(np.geomspace(0.1, 40, 10) / span)
+    tried = sorted(((float(np.sum(resid(np.array(c)) ** 2)), c) for c in itertools.combinations(grid_k, n_steps)),
+                   key=lambda s: s[0])
+    best = None
+    for _ss, start in tried[:4]:
+        r = least_squares(resid, np.array(start), x_scale=1.0, bounds=(slowest, np.log(1e4 / span)))
+        if best is None or r.cost < best.cost:
+            best = r
+    k = np.exp(best.x)
+    fit_C = sequential_populations(times, k)
+    S, *_ = np.linalg.lstsq(fit_C, M, rcond=None)
+    fit = fit_C @ S
+    ss = float(np.sum((M - fit) ** 2))
+    dof = max(M.size - n_steps - S.size, 1)
+    try:
+        cov = np.linalg.inv(best.jac.T @ best.jac) * ss / dof
+        err = k * np.sqrt(np.abs(np.diag(cov)))
+    except np.linalg.LinAlgError:
+        err = np.full(n_steps, np.nan)
+    orders = []
+    for perm in itertools.permutations(range(n_steps)):
+        ks = k[list(perm)]
+        C = sequential_populations(times, ks)
+        Si, *_ = np.linalg.lstsq(C, M, rcond=None)
+        total = float(np.sum(np.abs(Si))) or 1.0
+        orders.append({'rates': [(float(k[i]), float(err[i])) for i in perm], 'spectra': Si, 'populations': C,
+                       'negative': float(-np.sum(Si[Si < 0])) / total,
+                       'peak': float(np.nanmax(np.abs(Si)))})
+    orders.sort(key=lambda o: o['negative'])
+    tot = float(np.sum((M - M.mean()) ** 2))
+    return GlobalKinetics([(float(a), float(b)) for a, b in zip(k, err)], orders, g, times, fit, M,
+                          1 - ss / tot if tot > 0 else math.nan, math.sqrt(ss / M.size),
+                          bool(np.any(k < 1.05 * SLOWEST_RATE / span)))
+
+
 # ------------------------------------------------------------------------------------------------ quantum yield
 # Fluorescence standards: (name, quantum yield, solvent, refractive index). Literature values (Brouwer, Pure Appl. Chem.
 # 83, 2213 (2011) and the papers it cites); they are starting points - use the value your lab uses (it is editable).

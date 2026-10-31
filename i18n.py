@@ -12,6 +12,10 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Points and fit tools': 'Pontos e ferramentas de ajuste', 'Click a point to exclude it from the fits': 'Clicar num ponto para excluí-lo dos ajustes',
+    'Include all the points': 'Incluir todos os pontos', 'Global fit of the whole spectra…': 'Ajuste global dos espectros inteiros…',
+    'Global kinetics…': 'Cinética global…', '&Global kinetics of the map (whole spectrum)…': 'Cinética &global do mapa (espectro inteiro)…',
+    '&Inner-filter correction (fluorescence)…': 'Correção de filtro &interno (fluorescência)…', 'Hide the cell blanks': 'Ocultar os brancos das células',
     'fixed': 'fixo', 'Anchors': 'Âncoras', 'Through them': 'Por elas', 'Anchor points': 'Pontos âncora',
     'Straight lines': 'Linhas retas', 'Smooth curve': 'Curva suave',
     'Click the plot to add or remove anchors': 'Clicar no gráfico para pôr ou tirar âncoras',

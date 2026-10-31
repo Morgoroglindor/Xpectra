@@ -933,6 +933,99 @@ def run_batch(paths, opts, wavelengths, source, key, window, peak_range, fit_set
     return head, rows, fit_head, fit_rows, errors
 
 
+class InnerFilterDialog(QtWidgets.QDialog):
+    """Each ticked fluorescence spectrum with the UV-vis spectrum of the same solution: F × 10^((A_ex + A_em) / 2)
+    everywhere (plots, Analysis, map, exports). The UV-vis is paired by its pH, or its scan name, when these are known."""
+
+    def __init__(self, win, parent=None):
+        super().__init__(parent or win)
+        self.win = win
+        all_t = [t for t in win.all_traces(ticked_only=False, for_plot=False) if isinstance(t, cary_reader.Trace)]
+        self.fl = [t for t in win.all_traces() if isinstance(t, cary_reader.Trace) and t.kind == 'fluorescence']
+        self.uv = [t for t in all_t if t.kind == 'absorbance' and not t.is_blank]
+        self.setWindowTitle('Inner-filter correction')
+        self.resize(960, 560)
+        v = QtWidgets.QVBoxLayout(self)
+        note = QtWidgets.QLabel('For a 1 cm cell read at its centre. Above about A = 0.3 (in red) the correction grows '
+                                'unreliable: dilute instead. Absorbance above 3 is treated as no signal.')
+        note.setWordWrap(True)
+        v.addWidget(note)
+        row = QtWidgets.QHBoxLayout()
+        self.path = QtWidgets.QDoubleSpinBox(); self.path.setRange(0.01, 10); self.path.setValue(1); self.path.setSuffix(' cm')
+        self.path.setToolTip('The path length of the UV-vis measurement: A is scaled to the 1 cm of the fluorescence cell')
+        self.path.valueChanged.connect(self.refresh)
+        row.addWidget(QtWidgets.QLabel('UV-vis path length')); row.addWidget(self.path); row.addStretch(1)
+        v.addLayout(row)
+        self.table = _table()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(['Fluorescence spectrum', 'Ex (nm)', 'UV-vis spectrum', 'A at Ex', 'Factor at Em max'])
+        self.table.setRowCount(len(self.fl))
+        self.combos = []
+        for i, t in enumerate(self.fl):
+            self.table.setItem(i, 0, QtWidgets.QTableWidgetItem(t.label))
+            self.table.setItem(i, 1, QtWidgets.QTableWidgetItem(_cell(t.excitation)))
+            c = QtWidgets.QComboBox(); c.addItem('none', None)
+            for u in self.uv:
+                c.addItem(u.label, u)
+            cur = t.__dict__.get('ife')
+            pick = cur if cur is not None else self.match(t)
+            c.setCurrentIndex(next((k + 1 for k, u in enumerate(self.uv) if u is pick), 0))
+            c.currentIndexChanged.connect(self.refresh)
+            self.table.setCellWidget(i, 2, c); self.combos.append(c)
+        self.table.resizeColumnsToContents()
+        v.addWidget(self.table, 1)
+        box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
+                                         QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        box.addButton('Clear all', QtWidgets.QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(self.clear)
+        box.accepted.connect(self.apply); box.rejected.connect(self.reject)
+        v.addWidget(box)
+        self.refresh()
+
+    def match(self, t):
+        """The open UV-vis spectrum at the same pH (to 0.05), else with the same scan name; None when there is doubt."""
+        ph = spectra.series_x(t, 'ph')
+        if ph is not None:
+            same = [u for u in self.uv if (lambda p: p is not None and abs(p - ph) < 0.05)(spectra.series_x(u, 'ph'))]
+            if len(same) == 1:
+                return same[0]
+        same = [u for u in self.uv if u.name == t.name]
+        return same[0] if len(same) == 1 else None
+
+    def refresh(self, *_):
+        for i, (t, c) in enumerate(zip(self.fl, self.combos)):
+            u = c.currentData()
+            a_ex, factor = None, None
+            if u is not None and t.excitation is not None:
+                ux, uy = u.sorted()
+                a_ex = float(np.interp(t.excitation, ux, uy)) / self.path.value()
+                x, y = t.sorted()
+                ok = np.isfinite(y)
+                m = spectra.lambda_max(x[ok], y[ok], t.excitation + 15, None)
+                a_em = float(np.interp(m[0], ux, uy)) / self.path.value()
+                factor = 10 ** ((max(a_ex, 0) + max(a_em, 0)) / 2)
+            it = QtWidgets.QTableWidgetItem(_cell(a_ex))
+            if a_ex is not None and a_ex > 0.3:
+                it.setForeground(QtGui.QColor('#C62828'))
+            self.table.setItem(i, 3, it)
+            self.table.setItem(i, 4, QtWidgets.QTableWidgetItem(_cell(factor)))
+
+    def clear(self):
+        for t in self.fl:
+            t.__dict__.pop('ife', None); t.__dict__.pop('ife_path', None)
+        self.accept()
+        self.win.redraw()
+
+    def apply(self):
+        for t, c in zip(self.fl, self.combos):
+            u = c.currentData()
+            if u is None:
+                t.__dict__.pop('ife', None); t.__dict__.pop('ife_path', None)
+            else:
+                t.ife, t.ife_path = u, self.path.value()
+        self.accept()
+        self.win.redraw()
+
+
 class BatchDialog(QtWidgets.QDialog):
     """A folder through the window's options (smoothing, baseline, wavelengths, x, fit) into one table."""
 
@@ -1069,6 +1162,8 @@ class GraphTools:
         self._arrow_from = None
         self._grabbed = None
         self._legend_grab = None
+        self.k_excluded = {}                                # Analysis: series label -> x (time unit-free) left out of fits
+        self._kin_factor = {}
         self._undo, self._redo = [], []
         self._last_state = None
         self._restoring = False
@@ -1082,6 +1177,7 @@ class GraphTools:
         a = em.addAction('&Simple math on spectra…'); a.triggered.connect(lambda: MathDialog(self).exec())
         a = em.addAction('&Dilution correction…'); a.triggered.connect(lambda: DilutionDialog(self).exec())
         a = em.addAction('Clear the &blanks of the ticked spectra'); a.triggered.connect(self.clear_blanks)
+        a = em.addAction('&Inner-filter correction (fluorescence)…'); a.triggered.connect(lambda: InnerFilterDialog(self).exec())
         gm = self.menuBar().addMenu('&Graph')
         a = gm.addAction('&Plot details of the selected spectra…'); a.triggered.connect(self.plot_details)
         a = gm.addAction('&Axes and titles…'); a.triggered.connect(self.open_axes)
@@ -1105,7 +1201,8 @@ class GraphTools:
             c.on_context = lambda i, x, y, c=c, key=key: self._plot_menu(key, c, i, x, y)
             c.on_grab = lambda i, e, c=c, key=key: self._grab(key, c, i, e)
             c.on_release = lambda i, e, c=c, key=key: self._release(key, c, i, e)
-            c.on_pre_click = lambda i, x, y, key=key: self._arrow_end(key, i, x, y) or self._anchor_click(key, x)
+            c.on_pre_click = lambda i, x, y, key=key: (self._arrow_end(key, i, x, y) or self._anchor_click(key, x)
+                                                       or self._point_click(key, i, x, y))
             c.on_drag = lambda e, c=c: self._drag_legend(c, e)
             c.on_dblclick = lambda i, e, c=c, key=key: self._edit_at(key, c, i, e)
             c.on_outer_dblclick = lambda e, c=c, key=key: self.open_axes(key, c)
@@ -1131,6 +1228,11 @@ class GraphTools:
         m.addAction('Picture here…', lambda: self.add_annotation('image', key, panel, x, y))
         if key == 'spectra':
             m.addAction(f'Baseline anchor at {x:.4g}', lambda: self.toggle_anchor(x))
+        if key == 'kinetics':
+            near = self.nearest_point(panel, x, y)
+            if near is not None:
+                m.addSeparator()
+                m.addAction('Exclude / include this point in the fits', lambda: self.toggle_point(*near))
         m.addSeparator()
         m.addAction('Axes and titles…', lambda: self.open_axes(key, c))
         m.addAction('Legend…', lambda: self.open_legend(key, c))
@@ -1250,6 +1352,8 @@ class GraphTools:
         """Double-click: edit the annotation there; False: nothing there (the plot resets its zoom)."""
         it = hit_annotation(c, self.annots[key], panel, e.x, e.y)
         if it is None:
+            if key == 'spectra' and hasattr(self, '_cursor_before'):   # the first click of this double-click
+                self.set_cursor(self._cursor_before)
             return False
         self._edit_item(key, it)
         return True
@@ -1452,13 +1556,74 @@ class GraphTools:
             self.statusBar().showMessage(f'Saved {path}: Import > ASCII in Origin', 8000)
 
     def open_compare(self):
-        series = [s for s in getattr(self, '_kin_series', []) if np.isfinite(np.asarray(s[3], float)).sum() >= 3]
+        series = []
+        for lab, col, x, y in getattr(self, '_kin_series', []):       # without the points excluded
+            y = np.array(y, float)
+            y[self.point_mask(lab, x)] = np.nan
+            if np.isfinite(y).sum() >= 3:
+                series.append((lab, col, x, y))
         if not series:
             self.statusBar().showMessage('Add a wavelength in the Analysis tab first', 5000)
             return
         _on, model, lo, hi, *_ = self.k_fit.settings()
         extra = (model,) if model.startswith(fitting.CUSTOM) else ()
         CompareDialog(series, self.k_xlabel(self.all_traces()), self._kin_unit, lo, hi, extra, self).exec()
+
+    # ---------------------------------------------------------------------------------------- points left out of fits
+    def _point_key(self, label, x):
+        return round(float(x) / self._kin_factor.get(label, 1), 6)
+
+    def point_mask(self, label, x):
+        """True where a point of this Analysis series is excluded."""
+        out = np.zeros(len(x), bool)
+        kept = self.k_excluded.get(label)
+        if kept:
+            have = set(kept)
+            out[:] = [self._point_key(label, v) in have for v in np.asarray(x, float)]
+        return out
+
+    def nearest_point(self, panel, x, y, near=10):
+        """(label, x of the point) within `near` pixels of data position (x, y) on the Analysis plot, or None."""
+        if panel != 0:
+            return None
+        ax = self.kin_plot.panels[0]
+        px = ax.transData.transform((x, y))
+        best = None
+        for lab, _c, xs, ys in getattr(self, '_kin_series', []):
+            xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+            ok = np.isfinite(xs) & np.isfinite(ys)
+            if not ok.any():
+                continue
+            pts = ax.transData.transform(np.column_stack([xs[ok], ys[ok]]))
+            d = np.hypot(*(pts - px).T)
+            i = int(np.argmin(d))
+            if d[i] <= near and (best is None or d[i] < best[0]):
+                best = (d[i], lab, float(xs[ok][i]))
+        return None if best is None else best[1:]
+
+    def toggle_point(self, label, x):
+        kept = self.k_excluded.setdefault(label, [])
+        key = self._point_key(label, x)
+        if key in kept:
+            kept.remove(key)
+        else:
+            kept.append(key)
+        if not kept:
+            del self.k_excluded[label]
+        self.redraw()
+
+    def _point_click(self, key, panel, x, y):
+        if key != 'kinetics' or not self.k_mask.isChecked():
+            return False
+        near = self.nearest_point(panel, x, y)
+        if near is None:
+            return False
+        self.toggle_point(*near)
+        return True
+
+    def include_all_points(self):
+        self.k_excluded = {}
+        self.redraw()
 
     def open_rate(self):
         fits = [(lab, r) for lab, r in getattr(self, '_kin_fits', []) if r.ok]
@@ -1557,7 +1722,7 @@ class GraphTools:
             'colors': {str(k): v for k, v in self.colors.items()},
             'curve': {str(k): v for k, v in self.curve.items()},
             'axis': self.axis_opts, 'names': self.legend_names, 'annots': self.annots,
-            'series': self.series_colors, 'ticks': ticks,
+            'series': self.series_colors, 'ticks': ticks, 'excluded': self.k_excluded,
         }
 
     def note_state(self):
@@ -1586,6 +1751,7 @@ class GraphTools:
             self.curve = {int(k): v for k, v in d['curve'].items() if int(k) in alive}
             self.axis_opts, self.legend_names = d['axis'], d['names']
             self.annots, self.series_colors = d['annots'], d['series']
+            self.k_excluded = d.get('excluded', {})
             ticks = set(d['ticks'])
             self.tree.blockSignals(True)
             try:

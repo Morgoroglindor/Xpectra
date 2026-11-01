@@ -825,3 +825,54 @@ def test_y_axis_follows_each_tab(app, tmp_path):
         assert cur is not None and not cur.isHidden()
     assert w.peak_table.item(0, 5).text() == '30.0'                              # 2-theta with a decimal
     w.close()
+
+
+def test_stacking_different_kinds_gives_a_panel_each(app, dsw_file, tmp_path):
+    import spectra_viewer
+    x, y = spectrum(peak=450, height=0.9)
+    jw = tmp_path / 'cd.jws'
+    jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
+    w.add_combo(('absorbance', 'cd'))
+    w.layout_mode.setCurrentIndex(1); w.mode.setCurrentIndex(0); w.redraw_now()
+    assert len(w.spec_plot.panels) == 1 and w.spec_plot.ax2 is not None          # one plot, two y axes: as chosen
+    for layout in (0, 1):
+        w.layout_mode.setCurrentIndex(layout); w.mode.setCurrentIndex(2); w.redraw_now()
+        c = w.spec_plot
+        assert len(c.panels) == 2 and not c.twins, layout
+        assert c.panels[0].get_ylabel().startswith('Abs') and c.panels[1].get_ylabel().startswith('CD')
+        assert c.panels[0].get_xlim() == c.panels[1].get_xlim()                  # on one wavelength axis
+    w.close()
+
+
+def test_title_box_and_legend_editor(app, dsw_file, tmp_path, monkeypatch):
+    import graph_tools
+    import spectra_viewer
+    from types import SimpleNamespace as NS
+    x, y = spectrum(peak=450, height=0.9)
+    jw = tmp_path / 'cd.jws'
+    jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
+    w.add_combo(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.redraw_now()
+    w.plot_title.setText('B2Beet, pH 5'); w.title_typed(); w.font_label.setValue(14); w.redraw_now()
+    assert w.spec_plot.panels[0].get_title() == 'B2Beet, pH 5' and w.spec_plot.panels[0].title.get_size() == 15
+    # its own for each tab, and shown in the box again
+    w.show_experiment(('cd',)); w.redraw_now()
+    assert w.plot_title.text() == '' and w.spec_plot.ax.get_title() == ''
+    w.show_experiment(('absorbance', 'cd')); w.redraw_now()
+    assert w.plot_title.text() == 'B2Beet, pH 5'
+    # the legend of both panels can be renamed
+    labels = [lab for ax in w.spec_plot.panels for lab in ax.get_legend_handles_labels()[1]]
+    d = graph_tools.LegendDialog(w, 'spectra', labels)
+    d.table.item(0, 1).setText('UV-vis, pH 5'); d.table.item(1, 1).setText('CD, pH 5'); d.apply(); w.redraw_now()
+    shown = [t.get_text() for ax in w.spec_plot.panels for t in ax.get_legend().get_texts()]
+    assert shown == ['UV-vis, pH 5', 'CD, pH 5']
+    # a double-click on the legend opens the editor, and leaves the zoom alone
+    opened = []
+    monkeypatch.setattr(w, 'open_legend', lambda *a: opened.append(a))
+    c = w.spec_plot; c.draw()
+    bb = c.panels[0].get_legend().get_window_extent()
+    assert w._edit_at('spectra', c, 0, NS(x=bb.x0 + 2, y=bb.y0 + 2)) is True and opened
+    w.plot_title.setText(''); w.title_typed(); w.redraw_now()
+    assert c.panels[0].get_title() == ''
+    w.close()

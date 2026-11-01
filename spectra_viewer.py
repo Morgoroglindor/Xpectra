@@ -290,7 +290,7 @@ def text_axes(c, st):
             if a is None:
                 continue
             a.tick_params(labelsize=st['tick'], direction=st['ticks'], which='both')
-            a.xaxis.label.set_size(st['label']); a.yaxis.label.set_size(st['label'])
+            a.xaxis.label.set_size(st['label']); a.yaxis.label.set_size(st['label']); a.title.set_size(st['label'] + 1)
             for t in a.texts:                               # panel names, peak labels: with the numbers
                 if t.get_gid() != 'annot':
                     t.set_fontsize(st['tick'] * 0.9)
@@ -644,7 +644,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.layout_mode = QtWidgets.QComboBox(); self.layout_mode.addItems(['Panels', 'One plot', 'Panel per series', 'Abs + Ex + Em'])
         self.layout_mode.setToolTip('When UV-vis and fluorescence spectra are both ticked:\n'
                                     'Panels: absorbance above, fluorescence below, on one wavelength axis.\n'
-                                    'One plot: together, fluorescence on a right-hand axis (Normalize: one scale).\n'
+                                    'One plot: together, fluorescence on a right-hand axis (Normalize: one scale; Stack: a panel each).\n'
                                     'Panel per series: each series in its own panel - the cells of a kinetics run, or\n'
                                     'reacao / controle - on one wavelength axis.\n'
                                     'Abs + Ex + Em: all normalised on one plot: absorption black, excitation a grey\n'
@@ -768,6 +768,12 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.aspect_combo.activated.connect(lambda i: self.set_aspect(self.aspect_combo.itemData(i)))
         self.col_map.currentIndexChanged.connect(lambda *_: self.redraw())
         # text and axes (the Spectra and the Kinetics plots)
+        self.plot_title = QtWidgets.QLineEdit(); self.plot_title.setPlaceholderText('none')
+        self.plot_title.setToolTip('A title over the plot of the tab open (also in figures)')
+        self.plot_title.editingFinished.connect(self.title_typed)
+        b_legend = QtWidgets.QPushButton('Edit legend…')
+        b_legend.setToolTip('The names in the legend, where it sits, its frame (or double-click the legend; drag it to move it)')
+        b_legend.clicked.connect(self.open_legend)
         self.font_family = FontBox(); self.font_family.set_family('Arial')
         self.font_family.setToolTip('The font of the plots (axes, numbers, legend, labels)')
         self.font_tick = spin(5, 30, 10, 0.5, 1, ' pt', 80); self.font_tick.setToolTip('Size of the axis numbers')
@@ -806,7 +812,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                                        ('Line width', self.line_w), ('', b_col)]),
             ('Corrections', True, [('IR y', self.ir_y), ('', self.atr_on), ('', self.spikes_on),
                                    ('Background', self.bg_mode), ('Width', self.bg_width), ('', self.ka2_on)]),
-            ('Text & axes', True, [('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
+            ('Text & axes', True, [('Title', self.plot_title), ('', b_legend), ('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
                                    ('Axis titles', self.font_label), ('Legend', self.font_legend),
                                    ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
                                    ('Grid', self.grid_mode), ('', self.comma)]),
@@ -1592,6 +1598,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             self.draw_kinetics(traces)
         else:
             self.map_tab.draw(traces)
+        self.show_title()
         self.note_state()
 
     def draw_spectra(self, traces, canvas=None):
@@ -1604,6 +1611,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             opts = spectra.Options(**{**opts.__dict__, 'normalize': True})
         groups = [(k, name, [t for t in traces if t.kind == k]) for k, name in KINDS]
         groups = [g for g in groups if g[2]]
+        # each kind its own panel: asked for, or when stacking (kinds on two y scales cannot stack on one plot)
+        own_panels = self.layout_mode.currentIndex() == 0 or (self.mode.currentIndex() == 2 and not self._triple)
         keys = spectra.series_names(traces) if self.layout_mode.currentIndex() == 2 and traces else [None]
         if keys != [None]:                                  # a panel per series (cell), MAX_PANELS at most
             if len(keys) > MAX_PANELS:
@@ -1613,7 +1622,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             groups = [(None, k, [t for t in traces if spectra.trace_key(t) == k]) for k in keys]
             axes = c.layout(len(groups))
             where = list(zip(axes, groups))
-        elif len(groups) > 1 and self.layout_mode.currentIndex() == 0:
+        elif len(groups) > 1 and own_panels:
             axes = c.layout(len(groups))
             where = [(ax, g) for ax, g in zip(axes, groups)]
         else:
@@ -1626,7 +1635,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             lo, hi = -math.inf, math.inf
         for ax, (kind, name, group) in where:
             rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
-        has_d2 = keys == [None] and not (len(groups) > 1 and self.layout_mode.currentIndex() == 0) \
+        has_d2 = keys == [None] and not (len(groups) > 1 and own_panels) \
             and self.d2_panel.isChecked() and bool(traces) and (len(groups) == 1 or opts.normalize) and not opts.deriv
         if has_d2:                                          # the same spectra, 2nd derivative, under them
             o2 = spectra.Options(**{**opts.__dict__, 'deriv': 2, 'normalize': False})
@@ -2769,6 +2778,8 @@ map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>Title and legend</b> (Text &amp; axes): type a title; Edit legend…, or double-click the legend, renames its entries;
+drag it to move it.
 <br><br><b>Experiment tabs</b> (above Spectra, Analysis and Map): one per kind of the files open - UV-vis, Fluorescence, CD,
 IR, Raman, X-ray. The tab decides what the list, the plots, the fits and the exports work on, and keeps its own titles,
 annotations, zoom and wavelengths. <b>+ Combine…</b> makes a tab with several kinds as panels on one x axis (UV-vis + CD),

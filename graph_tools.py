@@ -1349,8 +1349,30 @@ class GraphTools:
                 it['x2'] = float(it['x2'] + dx); it['y2'] = float(it['y2'] + dy)
         self.redraw()
 
+    def title_typed(self):
+        key, _c = self._current()
+        text = self.plot_title.text().strip()
+        if text != self.axis_opts[key].get('title', ''):
+            if text:
+                self.axis_opts[key]['title'] = text
+            else:
+                self.axis_opts[key].pop('title', None)
+            self.redraw()
+
+    def show_title(self):
+        """The Title box says the title of the plot on show (not while it is being typed)."""
+        if not self.plot_title.hasFocus():
+            key, _c = self._current()
+            self.plot_title.setText(self.axis_opts[key].get('title', ''))
+
     def _edit_at(self, key, c, panel, e):
-        """Double-click: edit the annotation there; False: nothing there (the plot resets its zoom)."""
+        """Double-click: edit the legend or the annotation there; False: nothing there (the plot resets its zoom)."""
+        for ax in c.panels + list(c.twins.values()):
+            leg = ax.get_legend()
+            if leg is not None and leg.get_window_extent().contains(e.x, e.y):
+                self._grabbed = self._legend_grab = None
+                self.open_legend(key, c)
+                return True
         it = hit_annotation(c, self.annots[key], panel, e.x, e.y)
         if it is None:
             if key == 'spectra' and hasattr(self, '_cursor_before'):   # the first click of this double-click

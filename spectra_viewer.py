@@ -22,6 +22,7 @@ from matplotlib.collections import LineCollection
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
+import experiments
 import graph_tools
 import i18n
 import cary_reader
@@ -37,12 +38,15 @@ from version import __version__
 
 APP_NAME = 'Spectra viewer'
 FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
-          '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;Sessions (*.spvs);;All files (*)')
+          '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;'
+          'IR and Raman (*.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.csv *.txt);;'
+          'X-ray diffraction (*.xrdml *.ras *.rasx *.uxd *.brml *.xy *.xye);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
 MAX_LEGEND = 15                                             # more spectra than this: no legend (it would cover the plot)
 PEAK_HEADER = ['Spectrum', 'Type', 'λmax (nm)', 'Value at λmax', 'Value at cursor', 'Peaks (nm)']
-KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'), ('cd', 'CD'), ('ht', 'HT voltage'))
+KINDS = (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'), ('cd', 'CD'), ('ht', 'HT voltage'),
+         ('ir', 'IR'), ('raman', 'Raman'), ('xrd', 'X-ray'))
 MAX_PANELS = 8                                              # Panel per series: at most this many panels
 SERIES_MAPS = ('Blues', 'Reds', 'Greens', 'Oranges', 'Purples', 'Greys', 'YlOrBr', 'PuRd')   # a kinetics run's cells
 MANY_LINES = 40                                             # more spectra than this: drawn as one collection (fast)
@@ -356,7 +360,7 @@ def spin(lo, hi, val, step=1.0, dec=1, suffix='', width=78):
     return s
 
 
-class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
+class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.QMainWindow):
     _paper_override = None                                  # the figure editor's paper style
 
     def __init__(self, paths=()):
@@ -372,9 +376,11 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         self._next_color = 0
         self._building = False
         self.init_graph()
+        self.init_experiments()
         self._actions(); self._menu(); self._toolbar(); self._statusbar()
         self._build()
         self.connect_plots()
+        self.name_x_axis()
         for box in self.findChildren(QtWidgets.QComboBox):  # a long entry (or file name) must not widen the window
             box.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(max(box.minimumContentsLength(), 9))
@@ -616,7 +622,9 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         self.tabs.currentChanged.connect(lambda *_: (self._place_text_section(), self.redraw()))
         var_group, fit_group = series_widgets.groups()
         var_group.changed.connect(self.redraw); fit_group.changed.connect(self.redraw)
-        split.addWidget(self.tabs)
+        right = QtWidgets.QWidget(); rv = QtWidgets.QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0); rv.setSpacing(2)
+        rv.addWidget(self.experiment_bar()); rv.addWidget(self.tabs, 1)
+        split.addWidget(right)
         split.setStretchFactor(0, 0); split.setStretchFactor(1, 1)
         split.setSizes([360, 1040])
 
@@ -641,6 +649,33 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                     'reacao / controle - on one wavelength axis.\n'
                                     'Abs + Ex + Em: all normalised on one plot: absorption black, excitation a grey\n'
                                     'fill, emission orange.')
+        # corrections of IR, Raman and X-ray spectra (the section shows on those tabs)
+        self.ir_y = QtWidgets.QComboBox()
+        for k_, t_ in (('', 'As measured'), ('abs', 'Absorbance'), ('trans', 'Transmittance (%)')):
+            self.ir_y.addItem(t_, k_)
+        self.ir_y.setToolTip('IR: A = 2 − log₁₀(%T). Absorbance is proportional to concentration; %T is not')
+        self.atr_on = QtWidgets.QCheckBox('ATR correction')
+        self.atr_on.setToolTip('IR by ATR: A × wavenumber / 1000, because the beam goes deeper at long wavelength, which makes\n'
+                               'low-wavenumber bands look too strong. A simple correction: it ignores the change of refractive index.')
+        self.spikes_on = QtWidgets.QCheckBox('Remove spikes (cosmic rays)')
+        self.spikes_on.setToolTip('Sudden narrow spikes (1-3 points), mostly in Raman, are replaced by a line. Check that a very\n'
+                                  'sharp real band has not gone: compare with this off.')
+        self.bg_mode = QtWidgets.QComboBox()
+        for k_, t_ in spectra.BACKGROUNDS:
+            self.bg_mode.addItem(t_, k_)
+        self.bg_mode.setToolTip('Rubber band: a line stretched under the spectrum (IR).\n'
+                                'Asymmetric least squares: a smooth curve under the peaks (Raman: fluorescence background).\n'
+                                'SNIP: clips the peaks away (X-ray).')
+        self.bg_width = QtWidgets.QSpinBox(); self.bg_width.setRange(5, 2000); self.bg_width.setValue(100); self.bg_width.setSuffix(' pts')
+        self.bg_width.setToolTip('Asymmetric least squares and SNIP: wider than the broadest band, in points; too narrow eats the bands')
+        self.ka2_on = QtWidgets.QCheckBox('Strip Cu Kα₂')
+        self.ka2_on.setToolTip('X-ray with a copper tube: removes the Kα₂ doublet (Rachinger, Kα₂/Kα₁ = 0.5). Subtract the background\n'
+                               'too. Only for Cu radiation with Kα₂ present.')
+        for wdg in (self.ir_y, self.bg_mode):
+            wdg.currentIndexChanged.connect(lambda *_: self.redraw())
+        for wdg in (self.atr_on, self.spikes_on, self.ka2_on):
+            wdg.toggled.connect(lambda *_: self.redraw())
+        self.bg_width.valueChanged.connect(lambda *_: self.redraw())
         self.ht_limit = spin(100, 1200, 800, 25, 0, ' V', 90)
         self.ht_limit.setToolTip('CD: readings where the detector voltage (HT) is above this are masked (with Mask cutoff /\n'
                                  'scatter): too little light reaches it, so the signal is noise or an artefact. Check the\n'
@@ -679,8 +714,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                   'Mean over λ₁–λ₂: subtract the mean of a flat region (e.g. 700–800 nm): less noisy.\n'
                                   'Line λ₁ → λ₂: subtract the straight line between the two (a sloping offset from\n'
                                   'scattering or lamp drift), e.g. 350 → 650 nm under a band.')
-        self.zero_wl = spin(100, 3300, 800, 1, 1, ' nm', 92); self.zero_wl.setToolTip('λ₁')
-        self.zero_wl2 = spin(100, 3300, 700, 1, 1, ' nm', 92); self.zero_wl2.setToolTip('λ₂ (mean over / line)')
+        self.zero_wl = spin(0, 10000, 800, 1, 1, ' nm', 92); self.zero_wl.setToolTip('λ₁')
+        self.zero_wl2 = spin(0, 10000, 700, 1, 1, ' nm', 92); self.zero_wl2.setToolTip('λ₂ (mean over / line)')
         self.anchor_text = QtWidgets.QLineEdit(); self.anchor_text.setPlaceholderText('e.g. 300, 450, 700')
         self.anchor_text.setToolTip('Wavelengths where the spectrum should be zero: the baseline runs through its value '
                                     'at each (Baseline: Anchor points)')
@@ -769,6 +804,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                ('', self.legend_on), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('', self.d2_panel)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
+            ('Corrections', True, [('IR y', self.ir_y), ('', self.atr_on), ('', self.spikes_on),
+                                   ('Background', self.bg_mode), ('Width', self.bg_width), ('', self.ka2_on)]),
             ('Text & axes', True, [('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
                                    ('Axis titles', self.font_label), ('Legend', self.font_legend),
                                    ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
@@ -786,6 +823,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         for r, (title, open_, rows) in enumerate(sections):
             sec = Section(title, rows, open_)
             g.addWidget(sec, r, 0)
+            if title == 'Corrections':
+                self.corr_section = sec
             if title == 'Text & axes':                      # shown in the tab that is open (the Analysis tab too)
                 self.text_section, self._text_home = sec, (g, r)
         g.setRowStretch(len(sections), 1)
@@ -843,7 +882,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         tw = QtWidgets.QWidget(); tl = QtWidgets.QVBoxLayout(tw); tl.setContentsMargins(0, 0, 0, 0)
         crow = QtWidgets.QHBoxLayout()
         crow.addWidget(QtWidgets.QLabel('λ cursor'))
-        self.cursor_spin = spin(0, 3300, 0, 1, 1, ' nm', 96)
+        self.cursor_spin = spin(0, 10000, 0, 1, 1, '', 96)
         self.cursor_spin.setSpecialValueText('off')
         self.cursor_spin.setToolTip('Click the plot to place it; Ctrl+Left / Ctrl+Right move it by 1 nm; 0 = off')
         self.cursor_spin.valueChanged.connect(lambda v: self.set_cursor(v or None, from_spin=True))
@@ -1068,6 +1107,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                 len(getattr(f, 'columns', [])))
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
+        if opened and self.files:                           # the tab of what was just opened
+            self.show_experiment_of(self.files[-1])
         if tables and tables == opened:                     # only kinetics tables: that is where they show
             self.tabs.setCurrentIndex(1)
         if todo:
@@ -1119,6 +1160,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                 item.setIcon(0, swatch(self.colors[id(f.entries[0])]))
         finally:
             self._building = False
+        self.refresh_experiments()
         return item
 
     @staticmethod
@@ -1184,7 +1226,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
 
     def close_all(self):
         self.ref_trace = None
-        self.files.clear(); self.tree.clear(); self.redraw(); self._show_details()
+        self.files.clear(); self.tree.clear(); self.exp_key = None; self.exp_states = {}
+        self.refresh_experiments(); self.redraw(); self._show_details()
 
     def save_session(self):
         if not self.files:
@@ -1262,13 +1305,17 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             else:
                 stack.extend(it.child(k) for k in range(it.childCount() - 1, -1, -1))
 
-    def all_traces(self, ticked_only=True, for_plot=True):
+    def all_traces(self, ticked_only=True, for_plot=True, any_experiment=False):
+        """The spectra of the list; for_plot: without hidden blanks and only those of the experiment tab open
+        (any_experiment: of every tab - quantum yield and inner filter pair fluorescence with UV-vis)."""
         out = []
         for ch in self._leaves():
             t = ch.data(0, ROLE_TRACE)
             if not isinstance(t, cary_reader.Trace):        # a kinetics table column: see table_columns()
                 continue
             if for_plot and t.is_blank and self.hide_blanks.isChecked():
+                continue
+            if for_plot and not any_experiment and not self.in_experiment(t):
                 continue
             if not ticked_only or ch.checkState(0) == QtCore.Qt.CheckState.Checked:
                 out.append(t)
@@ -1291,7 +1338,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         self._building = True
         st = QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked
         for ch in self._leaves():
-            ch.setCheckState(0, st)
+            if not ch.isHidden():                           # (the other experiments' spectra stay as they are)
+                ch.setCheckState(0, st)
         self._building = False
         self.redraw()
 
@@ -1301,7 +1349,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             sel |= {id(ch) for ch in self._leaves(it)}
         self._building = True
         for ch in self._leaves():
-            ch.setCheckState(0, QtCore.Qt.CheckState.Checked if id(ch) in sel else QtCore.Qt.CheckState.Unchecked)
+            if not ch.isHidden():
+                ch.setCheckState(0, QtCore.Qt.CheckState.Checked if id(ch) in sel else QtCore.Qt.CheckState.Unchecked)
         self._building = False
         self.redraw()
 
@@ -1385,7 +1434,10 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                                zero_wl2=self.zero_wl2.value(), anchors=self.anchors(),
                                anchor_curve=self.anchor_curve.currentData(),
                                normalize=self.mode.currentIndex() == 1, norm_lo=self.norm_lo.value(), norm_hi=self.norm_hi.value(),
-                               mask_over=self.mask_over.isChecked(), ht_limit=self.ht_limit.value())
+                               mask_over=self.mask_over.isChecked(), ht_limit=self.ht_limit.value(),
+                               ir_y=self.ir_y.currentData(), atr=self.atr_on.isChecked(), spikes=self.spikes_on.isChecked(),
+                               background=self.bg_mode.currentData(), bg_width=self.bg_width.value(),
+                               ka2=self.ka2_on.isChecked())
 
     def anchors(self):
         """The anchor wavelengths typed or picked."""
@@ -1463,7 +1515,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         if not has:
             return
         ax = c.ax
-        self.ax_x.show_range(getattr(c, 'data_x', ax.get_xlim()), ax.get_xlim())     # bounds: the files' wavelengths
+        self.ax_x.show_range(getattr(c, 'data_x', ax.get_xlim()), sorted(ax.get_xlim()))   # bounds: the files' wavelengths
         names = [p.get_ylabel() or f'panel {i + 1}' for i, p in enumerate(c.panels)]
         if [self.ax_panel.itemText(i) for i in range(self.ax_panel.count())] != names:
             self.ax_panel.blockSignals(True)
@@ -1531,7 +1583,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         traces = self.all_traces()
         n_all = len(self.all_traces(ticked_only=False, for_plot=False))
         self.st_files.setText(f'{len(self.files)} files · {len(traces)} of {n_all} spectra shown' if self.files else '')
-        self.st_cursor.setText(f'λ {self.cursor_wl:.1f} nm' if self.cursor_wl is not None else '')
+        self.st_cursor.setText(f'x {self.cursor_wl:.1f} {spectra.x_unit(traces[0]) if traces else "nm"}'
+                               if self.cursor_wl is not None else '')
         i = self.tabs.currentIndex()
         if i == 0:
             self.draw_spectra(traces)
@@ -1569,6 +1622,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             where = [(ax if i == 0 or opts.normalize else c.twin(ax), g) for i, g in enumerate(groups)]
         rows = []
         lo, hi = sorted((self.peak_lo.value(), self.peak_hi.value()))
+        if traces and not spectra.uses_nm(traces[0]):       # that range is in nm: IR, Raman, X-ray over the whole scan
+            lo, hi = -math.inf, math.inf
         for ax, (kind, name, group) in where:
             rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
         has_d2 = keys == [None] and not (len(groups) > 1 and self.layout_mode.currentIndex() == 0) \
@@ -1691,6 +1746,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             else:
                 found = spectra.find_peaks(x, y, self.prom_pct.value(), lo, hi,
                                            min_prominence=0 if opts.deriv else spectra.MIN_PROMINENCE)
+                if t.kind == 'ir' and 'ransm' in spectra.y_label(t, opts):  # IR in transmittance: the bands are the dips
+                    found = [(w, -v) for w, v in spectra.find_peaks(x, -y, self.prom_pct.value(), lo, hi, min_prominence=0)]
                 if t.kind == 'cd':                          # CD bands go both ways: the strongest first
                     found = sorted(found + [(w, -v) for w, v in spectra.find_peaks(
                         x, -y, self.prom_pct.value(), lo, hi, min_prominence=spectra.MIN_PROMINENCE)],
@@ -1979,7 +2036,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
             a, b = (tail, head) if not up else (head, tail)
             ax.annotate('', xy=(wl, b), xytext=(wl, a), zorder=16,
                         arrowprops=dict(arrowstyle='-|>', color=theme.T['fig_fg'], lw=1.2, mutation_scale=9))
-            ax.annotate(f'{wl:.0f} nm', (wl, tail), xytext=(4, -2), textcoords='offset points', ha='left',
+            ax.annotate(f'{wl:.0f} {spectra.x_unit(data[0][0])}', (wl, tail), xytext=(4, -2), textcoords='offset points', ha='left',
                         va='top', fontsize=9, color=theme.T['fig_fg'], zorder=16)
         if marks:
             ax.set_ylim(y0, max(y1, top + 0.22 * span))
@@ -2144,7 +2201,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
                         no_eps.append(f'{wl:g}')
                         continue
                     a = a / (eps * self.k_path.value()) * 1e6
-                lab = f'{wl:g} nm' if name is None else f'{name}, {wl:g} nm'
+                x_u = spectra.x_unit(traces[0]) if traces else 'nm'
+                lab = f'{wl:g} {x_u}' if name is None else f'{name}, {wl:g} {x_u}'
                 series.append((lab, self.series_colors.get(lab, COLORS[k % len(COLORS)]), t, a))
                 k += 1
         lo_i, hi_i = self.k_interval()
@@ -2284,6 +2342,8 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
 
     def show_eem(self):
         """The Map tab on its excitation-emission map (fluorescence of one sample at two excitations or more)."""
+        if self.exp_key is None or 'fluorescence' not in self.exp_key:
+            self.show_experiment(('fluorescence',))
         self.tabs.setCurrentWidget(self.map_tab)
         self.redraw_now()
         c = self.map_tab.choice
@@ -2296,13 +2356,13 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
 
     def open_quantum_yield(self):
         """The relative quantum yield of the fluorescence spectra open (the ticked ones first)."""
-        ticked = [t for t in self.all_traces() if t.kind == 'fluorescence']
-        every = [t for t in self.all_traces(ticked_only=False) if t.kind == 'fluorescence']
+        ticked = [t for t in self.all_traces(any_experiment=True) if t.kind == 'fluorescence']
+        every = [t for t in self.all_traces(ticked_only=False, any_experiment=True) if t.kind == 'fluorescence']
         fluor = ticked + [t for t in every if all(t is not u for u in ticked)]
         if not fluor:
             self.statusBar().showMessage('Open the emission spectra of the sample and of the standard first', 6000)
             return
-        uv = [t for t in self.all_traces(ticked_only=False) if t.kind != 'fluorescence']
+        uv = [t for t in self.all_traces(ticked_only=False, any_experiment=True) if t.kind == 'absorbance']
         from qy_dialog import QuantumYieldDialog
         dlg = QuantumYieldDialog(fluor, uv, self.options(), self, rows=ticked or fluor[:1])
         theme.register_window(dlg)
@@ -2324,7 +2384,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
         each value under its own heading."""
         wls = wls if rows else []                           # no spectra: no empty absorbance columns
         header = ['Series', 'File', 'Spectrum', 'Collected', self.k_xlabel(self.all_traces())] + [
-            f'A {w:g} nm' for w in wls] + [
+            f'A {w:g} {spectra.x_unit(self.all_traces()[0]) if self.all_traces() else "nm"}' for w in wls] + [
             self.column_name(c, cols) for c in cols]
         out = [[ser or '', t.file_name, t.name, '' if t.collected is None else f'{t.collected:%Y-%m-%d %H:%M:%S}', tm,
                 *vals, *[None] * len(cols)] for t, tm, vals, ser in rows]
@@ -2547,7 +2607,7 @@ class MainWindow(graph_tools.GraphTools, QtWidgets.QMainWindow):
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
                 'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
-                'col_map', 'col_rev', 'line_w', 'ht_limit', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'col_map', 'col_rev', 'line_w', 'ht_limit', 'ir_y', 'atr_on', 'spikes_on', 'bg_mode', 'bg_width', 'ka2_on', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
@@ -2709,6 +2769,14 @@ map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>Experiment tabs</b> (above Spectra, Analysis and Map): one per kind of the files open - UV-vis, Fluorescence, CD,
+IR, Raman, X-ray. The tab decides what the list, the plots, the fits and the exports work on, and keeps its own titles,
+annotations, zoom and wavelengths. <b>+ Combine…</b> makes a tab with several kinds as panels on one x axis (UV-vis + CD),
+which needs them to share the axis (nm; cm⁻¹; 2θ). <b>IR, Raman, X-ray files</b>: .spc, .spa, .dx, .jdx, .dpt, .xrdml, .ras,
+.rasx, .uxd, .brml, .xy, .xye, and text tables whose header names wavenumber, Raman shift or 2-theta. IR is drawn from high
+to low wavenumber (Graph &gt; Axes to change it), with the dips marked when it is in transmittance.
+<br><b>Corrections</b> (on IR, Raman and X-ray tabs): IR as absorbance or %T, a simple ATR correction; removing cosmic-ray
+spikes; background by rubber band, asymmetric least squares or SNIP; stripping Cu Kα₂. They reach Analysis, Map and exports.
 <br><br><b>Circular dichroism</b>: JASCO .jws files (J-715, J-720, J-815) and their text exports open with a trace per
 channel: CD ticked, HT and absorbance ready to tick. CD readings above the HT limit (Display section) are masked. Peaks are
 marked both ways. Right-click a solvent's spectrum &gt; Use as the blank to subtract it.

@@ -137,6 +137,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         without redrawing the data."""
         v = self.view or {'x': None, 'y': {}}
         if x is not None:
+            x = sorted(x, reverse=self.ax.xaxis_inverted())  # a reversed axis (IR) stays reversed
             self.ax.set_xlim(x); v['x'] = tuple(x)
         if y is not None and panel < len(self.panels):
             self.panels[panel].set_ylim(y); v['y'][panel] = tuple(y)

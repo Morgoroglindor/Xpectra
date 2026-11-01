@@ -106,6 +106,7 @@ def state(win, path):
         'files': files, 'ticked': ticked, 'colours': colours, 'curves': curves, 'factors': factors, 'blanks': blanks,
         'axis_opts': win.axis_opts, 'legend_names': win.legend_names, 'annotations': win.annots,
         'series_colors': win.series_colors, 'excluded': win.k_excluded, 'inner_filter': inner,
+        'experiments': win.experiments_saved(),
         'options': {n: value_of(getattr(win, n)) for n in tuple(win.SETTINGS) + EXTRA},
         'variable': list(win.k_var.state()), 'fit': list(win.k_fit.state()),
         'reference': _where(win, ref) if ref is not None else None,
@@ -187,6 +188,8 @@ def load(win, path):
         e, b = entry([int(x) for x in key.split('/')]), entry(v)
         if e is not None and b is not None:
             e.ife, e.ife_path = b, float(path_cm)
+    if d.get('experiments'):
+        win.experiments_restore(d['experiments'])
     win.tree.blockSignals(True)
     try:
         for ch in win._leaves():

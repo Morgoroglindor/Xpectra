@@ -41,6 +41,12 @@ class Options:
     norm_hi: float = 800.0
     mask_over: bool = True                                  # leave out unusable regions: cutoff() / scatter_regions()
     ht_limit: float = 800.0                                 # CD: above this detector voltage (V) the reading is not used
+    ir_y: str = ''                                          # IR: '' as measured, 'abs' absorbance, 'trans' % transmittance
+    atr: bool = False                                       # IR: the ATR correction (A x wavenumber / 1000)
+    spikes: bool = False                                    # IR, Raman, X-ray: remove cosmic-ray spikes
+    background: str = 'none'                                # BACKGROUNDS
+    bg_width: int = 100                                     # its width, in points
+    ka2: bool = False                                       # X-ray: strip Cu K-alpha-2
 
 
 OVER_RANGE = 9.9                                            # the Cary writes 10.0 where no light gets through
@@ -108,7 +114,7 @@ def _scatter_tail(x, y, region, away):
 def masked(trace, x, y):
     """Boolean mask of the points left out: below the solvent cutoff (absorbance); in a scatter region or saturated
     (fluorescence)."""
-    if getattr(trace, 'kind', 'absorbance') in ('cd', 'ht'):  # (CD: by its HT voltage, in _processed)
+    if getattr(trace, 'kind', 'absorbance') not in ('absorbance', 'fluorescence'):  # (CD: by its HT voltage, in _processed)
         return np.zeros(len(x), bool)
     if getattr(trace, 'kind', 'absorbance') == 'fluorescence':
         m = y >= SATURATED                                  # the detector at its ceiling: the top is not measured
@@ -153,6 +159,8 @@ def _processed(trace, opts):
         bx, by = blank.sorted()
         y = y - np.interp(x, bx, by, left=np.nan, right=np.nan)
     y = y * trace.__dict__.get('factor', 1.0)               # the dilution correction
+    if not uses_nm(trace):
+        y = vibrational_corrections(trace, x, y, opts)
     if trace.__dict__.get('ife') is not None:
         y = y * inner_filter(trace, x, trace.ife, trace.__dict__.get('ife_path', 1.0))
     if opts.smooth_method != 'off' or opts.deriv:
@@ -168,6 +176,8 @@ def _processed(trace, opts):
                  else baseline_of(x, y, mode, opts.zero_wl, opts.zero_wl2))
     if opts.normalize:
         m = (x >= min(opts.norm_lo, opts.norm_hi)) & (x <= max(opts.norm_lo, opts.norm_hi)) & np.isfinite(y)
+        if not uses_nm(trace):                              # the range is in nm: IR, Raman, X-ray over their whole scan
+            m = np.isfinite(y)
         top = (np.max(np.abs(y[m])) if opts.deriv else np.max(y[m])) if m.any() else np.nan
         if np.isfinite(top) and top != 0:
             y = y / top
@@ -195,6 +205,148 @@ def inner_filter(trace, x, absorbance, path_cm=1.0):
     at_fixed = float(np.interp(fixed, ax, ay))
     out = 10.0 ** ((np.clip(along, 0, None) + max(at_fixed, 0.0)) / 2)
     return np.where((along > 3) | (at_fixed > 3), np.nan, out)
+
+
+BACKGROUNDS = (('none', 'None'), ('rubber', 'Rubber band'), ('als', 'Asymmetric least squares'), ('snip', 'SNIP'))
+CU_KA1, CU_KA2, KA2_RATIO = 1.54056, 1.54439, 0.5           # Å; Cu K-alpha-2 / K-alpha-1
+
+
+def is_transmittance(label):
+    return 'ransm' in label
+
+
+def _percent(y, label):
+    """Transmittance as % (a file may hold 0-1)."""
+    top = np.nanmax(y) if np.isfinite(y).any() else 100.0
+    return y if '%' in label or top > 1.5 else y * 100.0
+
+
+def to_absorbance(y, label):
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = _percent(y, label) / 100.0
+        return np.where(t > 0, -np.log10(t), np.nan)
+
+
+def remove_spikes(y, threshold=8.0, longest=3):
+    """Cosmic rays: at most `longest` points standing far above both neighbours (threshold x the point-to-point noise),
+    where the spectrum on each side is flat compared with that height; bridged by a straight line. A band, however
+    sharp, has flanks that climb towards its top, so it stays."""
+    y = np.array(y, float)
+    n = len(y)
+    ok = np.isfinite(y)
+    if ok.sum() < 8:
+        return y
+    d = np.diff(y)
+    d = d[np.isfinite(d)]
+    noise = 1.4826 * np.median(np.abs(d - np.median(d))) / math.sqrt(2) or 1e-12
+    i = 2
+    while i < n - 2:
+        for run in range(1, longest + 1):
+            j = i + run                                     # the run is y[i:j], its neighbours y[i-1] and y[j]
+            if j + 1 >= n or not np.all(ok[[i - 2, i - 1, j, j + 1]]) or not ok[i:j].all():
+                continue
+            height = float(np.min(y[i:j])) - max(y[i - 1], y[j])
+            flanks = abs(y[i - 1] - y[i - 2]) + abs(y[j] - y[j + 1])
+            if height > threshold * noise and height > 3 * flanks:
+                y[i:j] = np.interp(np.arange(i, j), (i - 1, j), (y[i - 1], y[j]))
+                i = j
+                break
+        else:
+            i += 1
+    return y
+
+
+def rubber_band(x, y):
+    """The lower convex hull of the spectrum: what a rubber band stretched under it would touch."""
+    hull = []
+    for p in zip(x, y):
+        while len(hull) >= 2 and (hull[-1][0] - hull[-2][0]) * (p[1] - hull[-2][1]) - \
+                (hull[-1][1] - hull[-2][1]) * (p[0] - hull[-2][0]) <= 0:
+            hull.pop()
+        hull.append(p)
+    hx, hy = zip(*hull)
+    return np.interp(x, hx, hy)
+
+
+def als_baseline(y, width=100, p=0.01, rounds=10):
+    """Asymmetric least squares (Eilers & Boelens): a smooth curve kept under the peaks; the stiffness is width^4."""
+    from scipy import sparse
+    from scipy.sparse.linalg import spsolve
+    n = len(y)
+    D = sparse.diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n))
+    penalty = float(width) ** 4 * (D.T @ D)
+    w = np.ones(n)
+    z = y
+    for _ in range(rounds):
+        z = spsolve((sparse.diags(w) + penalty).tocsc(), w * y)
+        w = np.where(y > z, p, 1 - p)
+    return z
+
+
+def snip_baseline(y, width=100):
+    """SNIP (Ryan; Morhac): each point lowered to the mean of its neighbours at growing distances, up to `width`."""
+    z = np.array(y, float)
+    n = len(z)
+    for m in range(1, min(int(width), n // 2 - 1) + 1):
+        mean = (z[:-2 * m] + z[2 * m:]) / 2
+        z[m:-m] = np.minimum(z[m:-m], mean)
+    return z
+
+
+def strip_ka2(two_theta, y):
+    """Rachinger: each point of Cu K-alpha-1 is the reading minus half of K-alpha-1 where K-alpha-2 of this angle
+    falls, working up from low angle. 2-theta ascending."""
+    out = np.array(y, float)
+    for i, t in enumerate(two_theta):
+        s = np.sin(np.radians(t / 2)) * CU_KA1 / CU_KA2     # the K-alpha-1 angle whose K-alpha-2 lands on t
+        if s >= 1:
+            continue
+        t1 = 2 * np.degrees(np.arcsin(s))
+        if t1 > two_theta[0]:
+            out[i] = y[i] - KA2_RATIO * np.interp(t1, two_theta[:i + 1], out[:i + 1])
+    return out
+
+
+def vibrational_corrections(trace, x, y, opts):
+    """The corrections of IR, Raman and X-ray spectra, in order: spikes, IR's y (%T, absorbance, ATR), background,
+    K-alpha-2. Only over the points with a value."""
+    kind, label = trace.kind, trace.y_label
+    ok = np.isfinite(y)
+    if ok.sum() < 8:
+        return y
+    xs, ys = x[ok], y[ok].astype(float)
+    if opts.spikes:
+        ys = remove_spikes(ys)
+    is_t = kind == 'ir' and is_transmittance(label)
+    if kind == 'ir' and (opts.ir_y or opts.atr):
+        a = to_absorbance(ys, label) if is_t else ys
+        if opts.atr:                                        # penetration depth grows with wavelength
+            a = a * xs / 1000.0
+        want_abs = opts.ir_y == 'abs' or (not is_t and opts.ir_y != 'trans')
+        ys = a if want_abs else 100.0 * 10.0 ** (-a)
+        is_t = not want_abs
+    if opts.background != 'none':
+        finite = np.isfinite(ys)
+        v = 100.0 - _percent(ys, label) if is_t else ys     # the background under the dips of a transmittance
+        fn = {'rubber': lambda u: rubber_band(xs[finite], u), 'als': lambda u: als_baseline(u, opts.bg_width),
+              'snip': lambda u: snip_baseline(u, opts.bg_width)}[opts.background]
+        v = np.array(v, float)
+        v[finite] = v[finite] - fn(v[finite])
+        ys = 100.0 - v if is_t else v
+    if kind == 'xrd' and opts.ka2:
+        ys = strip_ka2(xs, ys)
+    out = np.array(y, float)
+    out[ok] = ys
+    return out
+
+
+def uses_nm(trace):
+    return getattr(trace, 'kind', 'absorbance') not in ('ir', 'raman', 'xrd')
+
+
+def x_unit(trace):
+    """The unit of a trace's x, for labels."""
+    return {'ir': 'cm⁻¹', 'raman': 'cm⁻¹', 'xrd': '°'}.get(getattr(trace, 'kind', ''), 'nm')
 
 
 def anchor_baseline(x, y, anchors, curve='linear'):
@@ -278,6 +430,13 @@ def _smooth_derive(x, y, opts):
 def y_label(trace, opts):
     """'Abs', 'dAbs/dλ (nm⁻¹)', 'd²Intensity/dλ² (a.u. nm⁻²)', ... for what processed() returns."""
     base = trace.y_label
+    if getattr(trace, 'kind', '') == 'ir':                  # the y the corrections leave
+        if opts.ir_y == 'abs' or (opts.atr and not opts.ir_y and not is_transmittance(base)):
+            base = 'Abs'
+        elif opts.ir_y == 'trans':
+            base = 'Transmittance (%)'
+        if opts.atr:
+            base = f'{base.split(" (")[0]}, ATR corrected'
     if not opts.deriv:
         return base
     name, unit = (base.split(' (', 1) + [''])[:2]

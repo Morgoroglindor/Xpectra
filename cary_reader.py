@@ -30,8 +30,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx', '.jws')   # what the viewer opens
-BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.jws')
+EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx', '.jws', '.spc', '.spa', '.dx',
+              '.jdx', '.dpt', '.xrdml', '.ras', '.rasx', '.uxd', '.brml', '.xy', '.xye')   # what the viewer opens
+BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.jws', '.spc', '.spa', '.dx', '.jdx', '.dpt', '.xrdml', '.ras',
+          '.rasx', '.uxd', '.brml', '.xy', '.xye')
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
 MIN_POINTS = 10                                             # shorter float runs are header values, not a scan
@@ -71,6 +73,8 @@ class Trace:
     @property
     def kind(self):
         """'fluorescence' (Cary Eclipse: 'Data mode  Fluorescence'), 'absorbance', or from a JASCO: 'cd', 'ht'."""
+        if self.info.get('Kind'):                           # other_formats: 'ir', 'raman', 'xrd'
+            return self.info['Kind']
         mode = self.info.get('Y Mode', '')
         if mode.startswith('CD'):
             return 'cd'
@@ -119,8 +123,8 @@ class Trace:
     @property
     def describe(self):
         """'UV-vis', 'Fluor. emission, Ex 445 nm', 'Fluor. excitation, Em 520 nm'."""
-        if self.kind in ('cd', 'ht'):
-            return {'cd': 'CD', 'ht': 'HT voltage'}[self.kind]
+        if self.kind in ('cd', 'ht', 'ir', 'raman', 'xrd'):
+            return {'cd': 'CD', 'ht': 'HT voltage', 'ir': 'IR', 'raman': 'Raman', 'xrd': 'X-ray'}[self.kind]
         if self.kind != 'fluorescence':
             return 'UV-vis'
         mode = self.scan_mode.lower() or 'emission'
@@ -209,6 +213,10 @@ def read(path):
             return f
     if ext == '.jws':
         raise ValueError(f'{os.path.basename(path)}: not a JASCO file this program knows')
+    import other_formats
+    f = other_formats.read(path)
+    if f is not None:
+        return f
     if ext == '.xlsx':
         table = read_excel(path)
         if isinstance(table, TableFile):
@@ -651,6 +659,8 @@ def _channels_file(path, title, x, channels, extra):
         tr = Trace(name if k == 0 else f'{name} {unit.split(" ")[0]}', x.copy(), np.array(y, float),
                    list(extra.get('lines', [])), {**info, 'Y Mode': unit}, path, k, len(channels))
         tr.channel_off = k > 0
+        if channels[0][0].startswith('CD'):
+            tr.experiment = 'cd'                            # all its channels stay in the CD tab
         traces.append(tr)
     ht = next((tr for tr in traces if tr.kind == 'ht'), None)
     if ht is not None:

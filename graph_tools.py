@@ -265,7 +265,7 @@ class AxisDialog(QtWidgets.QDialog):
         f.addRow('x tick every', self.xs); f.addRow('y tick every', self.ys)
         self.logy = QtWidgets.QCheckBox('Logarithmic y'); self.logy.setChecked(bool(o.get('logy')))
         self.logx = QtWidgets.QCheckBox('Logarithmic x'); self.logx.setChecked(bool(o.get('logx')))
-        self.revx = QtWidgets.QCheckBox('Reverse x'); self.revx.setChecked(bool(o.get('revx')))
+        self.revx = QtWidgets.QCheckBox('Reverse x'); self.revx.setChecked(bool(o.get('revx', win.default_reverse_x(key))))
         self.revy = QtWidgets.QCheckBox('Reverse y'); self.revy.setChecked(bool(o.get('revy')))
         for w in (self.logy, self.logx, self.revx, self.revy):
             f.addRow('', w)
@@ -309,7 +309,8 @@ class AxisDialog(QtWidgets.QDialog):
                 o[k] = v
             else:
                 o.pop(k, None)
-        for k, w in (('logy', self.logy), ('logx', self.logx), ('revx', self.revx), ('revy', self.revy)):
+        o['revx'] = self.revx.isChecked()
+        for k, w in (('logy', self.logy), ('logx', self.logx), ('revy', self.revy)):
             if w.isChecked():
                 o[k] = True
             else:
@@ -941,7 +942,7 @@ class InnerFilterDialog(QtWidgets.QDialog):
         super().__init__(parent or win)
         self.win = win
         all_t = [t for t in win.all_traces(ticked_only=False, for_plot=False) if isinstance(t, cary_reader.Trace)]
-        self.fl = [t for t in win.all_traces() if isinstance(t, cary_reader.Trace) and t.kind == 'fluorescence']
+        self.fl = [t for t in win.all_traces(any_experiment=True) if isinstance(t, cary_reader.Trace) and t.kind == 'fluorescence']
         self.uv = [t for t in all_t if t.kind == 'absorbance' and not t.is_blank]
         self.setWindowTitle('Inner-filter correction')
         self.resize(960, 560)
@@ -1403,7 +1404,7 @@ class GraphTools:
         if o.get('xstep') and not o.get('logx'):
             for ax in c.panels:
                 ax.xaxis.set_major_locator(ticker.MultipleLocator(o['xstep']))
-        if o.get('revx') and not first.xaxis_inverted():
+        if o.get('revx', self.default_reverse_x(key)) and not first.xaxis_inverted():
             first.invert_xaxis()
         names = self.legend_names[key]
         for ax in c.panels + list(c.twins.values()):
@@ -1451,6 +1452,10 @@ class GraphTools:
                                          f'spectra have, or their baselines differ.', 15000)
         return out
 
+    def default_reverse_x(self, key):
+        """IR is drawn from high to low wavenumber, as usual."""
+        return key == 'spectra' and any(t.kind == 'ir' for t in self.all_traces())
+
     # ---------------------------------------------------------------------------------------- dialogs from the menus
     def open_axes(self, key=None, c=None):
         if not isinstance(key, str):
@@ -1491,7 +1496,7 @@ class GraphTools:
         """This spectrum is subtracted from the ticked ones, everywhere (plots, Analysis, map, exports)."""
         n = 0
         for t in self.all_traces(ticked_only=True, for_plot=False):
-            if isinstance(t, cary_reader.Trace) and t is not blank:
+            if isinstance(t, cary_reader.Trace) and t is not blank and self.in_experiment(t):
                 t.blank = blank
                 n += 1
         self.statusBar().showMessage(f'{blank.label} is now the blank of {n} spectra (Edit > Clear the blanks to undo)', 8000)

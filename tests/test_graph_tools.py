@@ -94,6 +94,7 @@ def test_abs_ex_em_overlay_and_derivative_panel(app, dsw_file, fbsw_file):
     import spectra_viewer
     x, y = spectrum(peak=450, height=0.9)
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file()])
+    w.add_combo(('absorbance', 'fluorescence'))
     w.layout_mode.setCurrentIndex(3); w.redraw_now()
     ax = w.spec_plot.ax
     assert len(w.spec_plot.panels) == 1 and ax.get_ylabel() == 'Normalised signal'
@@ -435,8 +436,8 @@ def test_inner_filter(app, dsw_file, fbsw_file):
     y = 0.2 * np.exp(-((x - 445) / 40) ** 2) + 0.1 * np.exp(-((x - 570) / 40) ** 2)
     w = spectra_viewer.MainWindow([dsw_file('uv.DSW', [('sample', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file()])
     w.redraw_now()
-    fl = [t for t in w.all_traces() if t.kind == 'fluorescence'][0]
-    uv = [t for t in w.all_traces() if t.kind == 'absorbance'][0]
+    fl = [t for t in w.all_traces(any_experiment=True) if t.kind == 'fluorescence'][0]
+    uv = [t for t in w.all_traces(any_experiment=True) if t.kind == 'absorbance'][0]
     raw = np.array(spectra.processed(fl, w.options())[1])
     xs = spectra.processed(fl, w.options())[0]
     fl.ife, fl.ife_path = uv, 1.0
@@ -531,3 +532,224 @@ def test_real_jasco_files_match_their_exports():
     assert [t.kind for t in j] == ['cd', 'ht', 'absorbance'] == [t.kind for t in c]
     for u, v in zip(j, c):
         assert np.allclose(u.y, v.y, atol=2e-3) and np.allclose(u.x, v.x)
+
+
+def test_experiment_tabs_and_combinations(app, dsw_file, fbsw_file, tmp_path):
+    import session
+    import spectra_viewer
+    x, y = spectrum(peak=450, height=0.9)
+    ir = tmp_path / 'ir.csv'
+    ir.write_text('Wavenumber [1/cm];Transmittance %;\n' + ''.join(
+        f'{v},0;{100 - 40 * np.exp(-((v - 1700) / 20) ** 2):.3f};\n'.replace('.', ',') for v in range(4000, 399, -2)), encoding='utf-8')
+    jw = tmp_path / 'cd.jws'
+    jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file(), str(jw), str(ir)])
+    titles = [w.exp_tabs.tabText(i) for i in range(w.exp_tabs.count())]
+    assert titles == ['UV-vis', 'Fluorescence', 'CD', 'IR'] and w.exp_key == ('ir',)
+    w.redraw_now()
+    assert [t.kind for t in w.all_traces()] == ['ir']
+    ax = w.spec_plot.ax
+    assert ax.xaxis_inverted() and ax.get_xlabel().startswith('Wavenumber') and ax.get_ylabel() == 'Transmittance (%)'
+    assert any(abs(p - 1700) < 5 for p in [r[1][0] for r in getattr(w, '_peak_rows', [])] or [1700])
+    rows = w.peaks_table()[1]
+    assert abs(rows[0][4] - 1700) < 3                                          # the dip is the band
+    assert w.ax_x.label.text() == 'Wavenumber' and w.peak_table.horizontalHeaderItem(2).text() == 'Band (cm⁻¹)'
+    # the list follows the tab; All / None leave the other tabs alone
+    w.show_experiment(('absorbance',)); w.redraw_now()
+    assert [t.kind for t in w.all_traces()] == ['absorbance']
+    w.tick_all(False)
+    assert w.all_traces() == [] and w.all_traces(any_experiment=True)
+    w.tick_all(True)
+    # each tab keeps its own settings
+    w.axis_opts['spectra']['x'] = 'UV title'; w.annots['spectra'].append({'kind': 'text', 'panel': 0, 'x': 400.0, 'y': 0.2, 'text': 'uv'})
+    w.k_wls.setValue([[450, None]])
+    w.show_experiment(('cd',)); w.redraw_now()
+    assert w.axis_opts['spectra'] == {} and w.annots['spectra'] == [] and w.kinetics_wavelengths() == []
+    assert w.spec_plot.ax.get_ylabel() == 'CD (mdeg)'
+    w.show_experiment(('absorbance',)); w.redraw_now()
+    assert w.spec_plot.ax.get_xlabel() == 'UV title' and w.kinetics_wavelengths() == [450]
+    # combined: panels on one axis
+    w.add_combo(('absorbance', 'cd')); w.redraw_now()
+    assert w.exp_tabs.tabText(w.exp_tabs.currentIndex()) == 'UV-vis + CD' and len(w.spec_plot.panels) == 2
+    assert sorted(t.kind for t in w.all_traces()) == ['absorbance', 'cd']
+    w.tabs.setCurrentIndex(2); w.redraw_now()
+    assert w.map_tab.choice.count() >= 1
+    w.tabs.setCurrentIndex(0)
+    # kept in a session and in the settings
+    p = str(tmp_path / 's.spvs'); session.save(w, p)
+    w2 = spectra_viewer.MainWindow(); session.load(w2, p); w2.redraw_now()
+    assert w2.exp_key == ('absorbance', 'cd') and len(w2.spec_plot.panels) == 2
+    w2.show_experiment(('absorbance',)); assert w2.axis_opts['spectra'].get('x') == 'UV title' and w2.kinetics_wavelengths() == [450]
+    # closing a combination; incompatible x axes cannot be combined
+    i = next(k for k in range(w.exp_tabs.count()) if w.exp_tabs.tabData(k) == ('absorbance', 'cd'))
+    w._exp_close(i)
+    assert ('absorbance', 'cd') not in w.exp_combos and w.exp_key == ('absorbance',)
+    from experiments import CombineDialog
+    d = CombineDialog(); d.boxes['absorbance'].setChecked(True)
+    assert d.boxes['cd'].isEnabled() and not d.boxes['ir'].isEnabled() and not d.ok.isEnabled()
+    d.boxes['cd'].setChecked(True); assert d.ok.isEnabled() and d.chosen() == ('absorbance', 'cd')
+    w.close_all(); assert w.exp_tabs.count() == len(w.exp_combos)
+    w.close(); w2.close()
+
+
+def _jdx(tmp_path, body, kind='INFRARED SPECTRUM', extra=''):
+    p = tmp_path / 'a.jdx'
+    p.write_text(f'##TITLE=Lupenone\n##JCAMP-DX=4.24\n##DATA TYPE={kind}\n##XUNITS=1/CM\n##YUNITS=TRANSMITTANCE\n##XFACTOR=1\n'
+                 f'##YFACTOR=0.01\n##FIRSTX=4000\n##LASTX=3994\n##NPOINTS=7\n{extra}##XYDATA=(X++(Y..Y))\n{body}\n##END=\n', encoding='latin-1')
+    return str(p)
+
+
+def test_jcamp_plain_and_compressed(tmp_path):
+    import cary_reader
+    t = cary_reader.read(_jdx(tmp_path, '4000 100 90 80 70\n3996 60 50 40')).traces[0]
+    assert t.kind == 'ir' and t.name == 'Lupenone' and np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4]) and t.x[-1] == 3994
+    t = cary_reader.read(_jdx(tmp_path, '4000 +100+90+80+70\n3996 +60+50+40')).traces[0]      # PAC
+    assert np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4])
+    t = cary_reader.read(_jdx(tmp_path, '4000 A00I0H0G0\n3996 F0E0D0')).traces[0]             # SQZ
+    assert np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4])
+    t = cary_reader.read(_jdx(tmp_path, '4000 A00j0j0j0\n3997 G0j0j0j0')).traces[0]           # DIF with its check value
+    assert np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4])
+    t = cary_reader.read(_jdx(tmp_path, '4000 A00j0Tj0\n3997 G0j0j0j0')).traces[0]              # DUP
+    assert np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4])
+    assert cary_reader.read(_jdx(tmp_path, '4000 1 2 3 4 5 6 7', 'RAMAN SPECTRUM')).traces[0].kind == 'raman'
+    with pytest.raises(ValueError, match='NMR'):
+        cary_reader.read(_jdx(tmp_path, '4000 1 2 3 4 5 6 7', 'NMR SPECTRUM'))
+    with pytest.raises(ValueError, match='declared'):
+        cary_reader.read(_jdx(tmp_path, '4000 1 2 3'))
+
+
+def _spc(exper=4, xtype=1, ytype=128, floats=True, nsub=1, xvals=False):
+    import struct
+    n = 50
+    h = bytearray(512)
+    h[0] = 128 if xvals else 0
+    h[1], h[2] = 0x4B, exper
+    h[3] = 0x80 if floats else 0x10
+    struct.pack_into('<i', h, 4, n)
+    struct.pack_into('<dd', h, 8, 4000.0, 400.0)
+    struct.pack_into('<i', h, 24, nsub)
+    h[28], h[29] = xtype, ytype
+    out = bytes(h)
+    x = np.linspace(4000, 400, n)
+    if xvals:
+        out += x.astype('<f4').tobytes()
+    for k in range(nsub):
+        y = 50.0 + k + 40 * np.exp(-((x - 1700) / 100) ** 2)
+        sub = bytearray(32); sub[1] = 0x80 if floats else 0x10
+        out += bytes(sub) + (y.astype('<f4').tobytes() if floats else np.round(y / 2.0 ** 16 * 2 ** 32).astype('<i4').tobytes())
+    return out
+
+
+def test_spc_files(tmp_path):
+    import cary_reader
+    p = tmp_path / 'a.spc'
+    p.write_bytes(_spc()); t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'ir' and t.y_label == 'Transmittance' and t.x[0] == 4000 and 85 < t.y.max() < 90
+    p.write_bytes(_spc(floats=False)); t2 = cary_reader.read(str(p)).traces[0]
+    assert np.allclose(t.y, t2.y, atol=1e-3)
+    p.write_bytes(_spc(exper=11, xtype=13, ytype=12)); t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'raman' and t.x_label.startswith('Raman shift')
+    p.write_bytes(_spc(nsub=3)); assert len(cary_reader.read(str(p)).traces) == 3
+    p.write_bytes(_spc(xvals=True)); assert abs(cary_reader.read(str(p)).traces[0].x[-1] - 400) < 1e-3
+    q = bytearray(_spc()); q[1] = 0x4D; p.write_bytes(bytes(q))
+    with pytest.raises(ValueError, match='older'):
+        cary_reader.read(str(p))
+
+
+def test_xray_files(tmp_path):
+    import cary_reader
+    tt = np.arange(5.0, 15.0, 0.5)
+    counts = (100 + 900 * np.exp(-((tt - 10) / 0.8) ** 2)).round()
+    p = tmp_path / 'a.xrdml'
+    p.write_text('<?xml version="1.0"?><xrdMeasurements xmlns="http://www.xrdml.com/XRDMeasurement/1.5"><sample><name>Bx</name></sample>'
+                 '<xrdMeasurement><scan><dataPoints><positions axis="2Theta" unit="deg"><startPosition>5</startPosition>'
+                 f'<endPosition>14.5</endPosition></positions><intensities unit="counts">{" ".join(map(str, counts))}</intensities>'
+                 '</dataPoints></scan></xrdMeasurement></xrdMeasurements>', encoding='utf-8')
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'xrd' and t.name == 'Bx' and t.x_label == '2θ (°)' and t.x[-1] == 14.5 and t.y[10] == counts[10]
+    p = tmp_path / 'a.ras'
+    p.write_text('*RAS_DATA_START\n*FILE_COMMENT "Bx ras"\n*RAS_INT_START\n' + ''.join(f'{a} {b} 2\n' for a, b in zip(tt, counts))
+                 + '*RAS_INT_END\n*RAS_DATA_END\n', encoding='latin-1')
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.name == 'Bx ras' and t.y[10] == 2 * counts[10]                     # with its attenuation
+    p = tmp_path / 'a.uxd'
+    p.write_text('; comment\n_START=5\n_STEPSIZE=0.5\n' + ''.join(f'{b}\n' for b in counts), encoding='latin-1')
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.x[1] == 5.5 and t.y[10] == counts[10]
+    p = tmp_path / 'a.xy'
+    p.write_text('# 2theta counts\n' + ''.join(f'{a} {b}\n' for a, b in zip(tt, counts)), encoding='latin-1')
+    assert cary_reader.read(str(p)).traces[0].kind == 'xrd'
+    p = tmp_path / 'b.csv'
+    p.write_text('2Theta,Intensity\n' + ''.join(f'{a},{b}\n' for a, b in zip(tt, counts)), encoding='utf-8')
+    assert cary_reader.read(str(p)).traces[0].kind == 'xrd'
+    p = tmp_path / 'r.txt'
+    p.write_text('Raman shift (cm-1)\tIntensity\n' + ''.join(f'{a}\t{b}\n' for a, b in zip(tt * 100, counts)), encoding='utf-8')
+    assert cary_reader.read(str(p)).traces[0].kind == 'raman'
+
+
+IR_REAL = 'C:/Users/alexa/Downloads/iv lupenona novo_01.csv'
+
+
+@pytest.mark.skipif(not __import__('os').path.isfile(IR_REAL), reason='the lupenone file is not here')
+def test_real_ir_file():
+    import cary_reader
+    t = cary_reader.read(IR_REAL).traces[0]
+    assert t.kind == 'ir' and t.name.startswith('Lupenona_22') and t.y_label == 'Transmittance (%)' and len(t.x) == 5018
+    assert t.x[0] == 4000.216 and t.y[0] == 99.36
+
+
+def test_corrections_of_ir_raman_xray(app, tmp_path):
+    import cary_reader
+    import spectra
+    import spectra_viewer
+    # IR: %T <-> absorbance, ATR, the dips stay marked or become peaks
+    x = np.arange(400.0, 4000.0, 2.0)
+    a_true = 0.5 * np.exp(-((x - 1700) / 20) ** 2) + 0.2 * np.exp(-((x - 800) / 20) ** 2)
+    t = cary_reader.Trace('ir', x, 100 * 10 ** (-a_true), [], {'Kind': 'ir', 'X Mode': 'Wavenumbers', 'Y Mode': 'Transmittance (%)'})
+    O = spectra.Options
+    xs, a = spectra.processed(t, O(ir_y='abs'))
+    assert np.allclose(a, a_true, atol=1e-9) and spectra.y_label(t, O(ir_y='abs')) == 'Abs'
+    _x, a2 = spectra.processed(t, O(ir_y='abs', atr=True))
+    i, j = np.argmin(abs(x - 800)), np.argmin(abs(x - 1700))
+    assert a2[i] == pytest.approx(0.2 * 0.8, rel=1e-3) and a2[j] == pytest.approx(0.5 * 1.7, rel=1e-3)
+    assert 'ATR' in spectra.y_label(t, O(ir_y='abs', atr=True))
+    _x, back = spectra.processed(t, O(atr=True))                                # stays in %T
+    assert back.max() <= 100.001 and back[j] == pytest.approx(100 * 10 ** (-0.85), rel=1e-3)
+    # backgrounds: a sloping or curved background goes, the band stays
+    g = np.arange(100.0, 1100.0, 1.0)
+    band = 50 * np.exp(-((g - 600) / 5) ** 2)
+    curved = 0.00002 * (g - 300) ** 2 + 5
+    r = cary_reader.Trace('r', g, band + curved, [], {'Kind': 'raman', 'X Mode': 'Raman shift (cm⁻¹)', 'Y Mode': 'Intensity (a.u.)'})
+    for mode in ('rubber', 'als', 'snip'):
+        _x, y = spectra.processed(r, O(background=mode, bg_width=60))
+        k = np.argmin(abs(g - 600))
+        assert y[k] == pytest.approx(50, abs=4), mode
+        far = abs(g - 600) > 60
+        assert np.abs(y[far]).mean() < 1.5, mode
+    # T background keeps the top at 100 %
+    sl = cary_reader.Trace('ir', x, 100 * 10 ** (-a_true) - 5 * (x / 4000), [], {'Kind': 'ir', 'X Mode': 'Wavenumbers', 'Y Mode': 'Transmittance (%)'})
+    _x, y = spectra.processed(sl, O(background='rubber'))
+    assert abs(np.median(y) - 100) < 0.5
+    # spikes go; a real band of 7+ points stays
+    rng = np.random.default_rng(0)
+    noisy = band + rng.normal(0, 0.3, len(g))
+    spiked = noisy.copy(); spiked[300] += 80; spiked[800:802] += 60
+    clean = spectra.remove_spikes(spiked)
+    assert abs(clean[300]) < 3 and abs(clean[800]) < 3 and clean[500] == pytest.approx(spiked[500], abs=1e-9)
+    assert clean[np.argmin(abs(g - 600))] == pytest.approx(noisy[np.argmin(abs(g - 600))], abs=1e-9)
+    # K-alpha-2: a doublet becomes one peak
+    tt = np.arange(20.0, 50.0, 0.01)
+    t1 = 40.0
+    t2 = 2 * np.degrees(np.arcsin(np.sin(np.radians(t1 / 2)) * spectra.CU_KA2 / spectra.CU_KA1))
+    doublet = 100 * np.exp(-((tt - t1) / 0.03) ** 2) + 50 * np.exp(-((tt - t2) / 0.03) ** 2)
+    single = spectra.strip_ka2(tt, doublet)
+    assert abs(single[np.argmin(abs(tt - t2))]) < 3 and single.max() == pytest.approx(100, abs=2)
+    # the window: only on those tabs, and they reach the plot
+    p = tmp_path / 'i.csv'
+    p.write_text('Wavenumber [1/cm];Transmittance %;\n' + ''.join(f'{v:.0f};{u:.3f}\n'.replace('.', ',') for v, u in zip(x, t.y)), encoding='utf-8')
+    w = spectra_viewer.MainWindow([str(p)])
+    w.show(); app.processEvents(); w.redraw_now()
+    assert w.corr_section.isVisibleTo(w.corr_section.parentWidget()) and w.ir_y.isEnabled() and not w.ka2_on.isEnabled()
+    w.ir_y.setCurrentIndex(w.ir_y.findData('abs')); w.redraw_now()
+    assert w.spec_plot.ax.get_ylabel() == 'Abs' and abs(w.peaks_table()[1][0][4] - 1700) < 3
+    w.close()

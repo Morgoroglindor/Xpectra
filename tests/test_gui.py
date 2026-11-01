@@ -70,7 +70,10 @@ def test_kinetics_table_file(app, tmp_path):
 def test_uv_and_fluorescence_together(app, dsw_file, fbsw_file):
     import spectra_viewer
     w = spectra_viewer.MainWindow([dsw_file(), fbsw_file()])
+    assert w.exp_tabs.count() == 2 and w.exp_key == ('fluorescence',)         # a tab each, the last opened on show
     w.redraw_now()
+    assert [t.kind for t in w.all_traces()] == ['fluorescence']
+    w.add_combo(('absorbance', 'fluorescence')); w.redraw_now()
     assert len(w.spec_plot.panels) == 2                       # UV-vis above, fluorescence below, one wavelength axis
     assert w.spec_plot.panels[1].get_ylabel().startswith('Intensity')
     assert [w.peak_table.item(r, 1).text() for r in range(2)] == ['UV-vis', 'Fluor. emission, Ex 445 nm']
@@ -254,8 +257,8 @@ def test_eem_pka_and_quantum_yield_windows(app, dsw_file, tmp_path):
     assert mt.choice.currentText() == 'EEM' and list(mt.values) == [400, 445, 490]
     assert mt.picker.state()[0] == 'ex' and mt.scale.currentData() == 'log'
     mt.contours.setChecked(True); w.redraw_now()
-    fl = [t for t in w.all_traces(ticked_only=False) if t.kind == 'fluorescence']
-    uv = [t for t in w.all_traces(ticked_only=False) if t.kind != 'fluorescence']
+    fl = [t for t in w.all_traces(ticked_only=False, any_experiment=True) if t.kind == 'fluorescence']
+    uv = [t for t in w.all_traces(ticked_only=False, any_experiment=True) if t.kind != 'fluorescence']
     d = QuantumYieldDialog(fl, uv, w.options(), rows=fl[1:3])
     assert d.table.cellWidget(1, 0).currentData() == STANDARD
     d.table.cellWidget(0, 3).setCurrentIndex(1)                         # A read from the UV-vis spectrum at Ex 445

@@ -12,6 +12,12 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'Corrections': 'Correções', 'IR y': 'y do IV', 'As measured': 'Como medido', 'Absorbance': 'Absorbância',
+    'ATR correction': 'Correção de ATR', 'Remove spikes (cosmic rays)': 'Remover picos espúrios (raios cósmicos)',
+    'Background': 'Fundo', 'Width': 'Largura', 'Rubber band': 'Elástico', 'Asymmetric least squares': 'Mínimos quadrados assimétricos',
+    'Strip Cu Kα₂': 'Remover Kα₂ do Cu', 'Wavenumber': 'Número de onda',
+    '+ Combine…': '+ Combinar…', 'Combine experiments in a tab': 'Combinar experimentos numa aba', 'X-ray': 'Raios X',
+    'IR': 'IV', 'CD': 'DC',
     'CD: HT limit': 'CD: limite de HT', 'HT voltage': 'Tensão HT',
     'Points and fit tools': 'Pontos e ferramentas de ajuste', 'Click a point to exclude it from the fits': 'Clicar num ponto para excluí-lo dos ajustes',
     'Include all the points': 'Incluir todos os pontos', 'Global fit of the whole spectra…': 'Ajuste global dos espectros inteiros…',

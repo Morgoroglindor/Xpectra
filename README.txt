@@ -161,6 +161,10 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.12.0: experiments.py (a tab per kind above Spectra / Analysis / Map, combined tabs on one x axis; all_traces follows it;
+    each tab keeps axis_opts, annots, view, k_wls, cursor). other_formats.py: IR, Raman, XRD readers; only the headed text
+    table has been tried on an instrument's file, the rest follow the published layouts (tests build their own files).
+    spectra.vibrational_corrections: remove_spikes, to_absorbance, ATR, rubber_band, als_baseline, snip_baseline, strip_ka2.
   0.11.0: JASCO circular dichroism (cary_reader.read_jasco): .jws old (L~S: channels and points at byte 128, doubles x0, x1
     at 136, float32 data ending the file) and OLE (olefile; DataInfo: channels at 12, points at 20, x at 24, codes at 48;
     Y-Data), checked against their text exports; kinds 'cd' and 'ht'; Options.ht_limit masks CD by the HT channel.

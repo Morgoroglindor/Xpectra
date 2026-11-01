@@ -121,7 +121,8 @@ class MapTab(QtWidgets.QWidget):
     def _choices(self, traces):
         """[(text, kind, series)] for the spectra at hand."""
         out = []
-        for kind, name in (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'), ('cd', 'CD')):
+        for kind, name in (('absorbance', 'UV-vis'), ('fluorescence', 'Fluorescence'), ('cd', 'CD'), ('ir', 'IR'),
+                           ('raman', 'Raman'), ('xrd', 'X-ray')):
             group = [t for t in traces if t.kind == kind]
             if not group:
                 continue

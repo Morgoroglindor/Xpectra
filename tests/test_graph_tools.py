@@ -616,6 +616,16 @@ def test_jcamp_plain_and_compressed(tmp_path):
         cary_reader.read(_jdx(tmp_path, '4000 1 2 3 4 5 6 7', 'NMR SPECTRUM'))
     with pytest.raises(ValueError, match='declared'):
         cary_reader.read(_jdx(tmp_path, '4000 1 2 3'))
+    # several spectra in one file: the first too (the LINK's type is not theirs)
+    p = tmp_path / 'link.jdx'
+    block = '##TITLE=s{k}\n##DATA TYPE=INFRARED SPECTRUM\n##XUNITS=1/CM\n##YUNITS=ABSORBANCE\n##YFACTOR=1\n##FIRSTX=4000\n##LASTX=3998\n##NPOINTS=3\n##XYDATA=(X++(Y..Y))\n4000 1 2 3\n##END=\n'
+    p.write_text('##TITLE=all\n##JCAMP-DX=5\n##DATA TYPE=LINK\n##BLOCKS=2\n' + block.format(k=1) + block.format(k=2) + '##END=\n', encoding='latin-1')
+    assert [t.name for t in cary_reader.read(str(p)).traces] == ['s1', 's2']
+    # x directly followed by a compressed y: not one number with an exponent (found on a real file)
+    t = cary_reader.read(_jdx(tmp_path, '4000E00j0j0j0\n3997D70j0j0j0')).traces[0]
+    assert len(t.y) == 7 and t.y[0] == pytest.approx(5.0) and t.y[1] == pytest.approx(4.9) and t.y[-1] == pytest.approx(4.4)
+    t = cary_reader.read(_jdx(tmp_path, '4000 1.0E+2 9.0E+1 8.0E+1 7.0E+1\n3996 6.0E+1 5.0E+1 4.0E+1')).traces[0]
+    assert np.allclose(t.y, [1, .9, .8, .7, .6, .5, .4])                        # real exponents still are
 
 
 def _spc(exper=4, xtype=1, ytype=128, floats=True, nsub=1, xvals=False):
@@ -647,13 +657,29 @@ def test_spc_files(tmp_path):
     assert t.kind == 'ir' and t.y_label == 'Transmittance' and t.x[0] == 4000 and 85 < t.y.max() < 90
     p.write_bytes(_spc(floats=False)); t2 = cary_reader.read(str(p)).traces[0]
     assert np.allclose(t.y, t2.y, atol=1e-3)
-    p.write_bytes(_spc(exper=11, xtype=13, ytype=12)); t = cary_reader.read(str(p)).traces[0]
+    p.write_bytes(_spc(exper=10, xtype=13, ytype=12)); t = cary_reader.read(str(p)).traces[0]
     assert t.kind == 'raman' and t.x_label.startswith('Raman shift')
     p.write_bytes(_spc(nsub=3)); assert len(cary_reader.read(str(p)).traces) == 3
     p.write_bytes(_spc(xvals=True)); assert abs(cary_reader.read(str(p)).traces[0].x[-1] - 400) < 1e-3
-    q = bytearray(_spc()); q[1] = 0x4D; p.write_bytes(bytes(q))
-    with pytest.raises(ValueError, match='older'):
+    q = bytearray(_spc()); q[1] = 0x4C; p.write_bytes(bytes(q))
+    with pytest.raises(ValueError, match='version'):
         cary_reader.read(str(p))
+    p.write_bytes(_spc(exper=0, xtype=9))                                       # mass spectra and NMR are said to be so
+    with pytest.raises(ValueError, match='mass'):
+        cary_reader.read(str(p))
+    p.write_bytes(_spc(exper=0, xtype=10))
+    with pytest.raises(ValueError, match='NMR'):
+        cary_reader.read(str(p))
+    # the old format: x as floats, the 32-bit values with their 16-bit words swapped (checked on real files)
+    import struct
+    old = bytearray(224); old[1] = 0x4D; old[16] = 1; old[17] = 128
+    struct.pack_into('<h', old, 2, 16)
+    struct.pack_into('<fff', old, 4, 3.0, 100.0, 300.0)
+    vals = [100, -200, 300]
+    data = b''.join(struct.pack('<HH', ((v * 65536) >> 16) & 0xFFFF, (v * 65536) & 0xFFFF) for v in vals)
+    p.write_bytes(bytes(old) + bytes(32) + data)
+    t = cary_reader.read(str(p)).traces[0]
+    assert np.allclose(t.y, [100 * 65536 / 65536, -200, 300]) and t.x[-1] == 300 and t.kind == 'ir'
 
 
 def test_xray_files(tmp_path):
@@ -676,6 +702,10 @@ def test_xray_files(tmp_path):
     p.write_text('; comment\n_START=5\n_STEPSIZE=0.5\n' + ''.join(f'{b}\n' for b in counts), encoding='latin-1')
     t = cary_reader.read(str(p)).traces[0]
     assert t.x[1] == 5.5 and t.y[10] == counts[10]
+    p = tmp_path / 'b.uxd'                                                      # several values a row, several scans
+    p.write_text('_START=10\n_STEPSIZE=0.5\n_COUNTS\n4 81 144\n9 1\n_START=20\n_2THETACPS\n20 100\n20.25 64\n', encoding='latin-1')
+    u = cary_reader.read(str(p)).traces
+    assert len(u) == 2 and list(u[0].y) == [4, 81, 144, 9, 1] and u[0].x[-1] == 12 and list(u[1].x) == [20, 20.25]
     p = tmp_path / 'a.xy'
     p.write_text('# 2theta counts\n' + ''.join(f'{a} {b}\n' for a, b in zip(tt, counts)), encoding='latin-1')
     assert cary_reader.read(str(p)).traces[0].kind == 'xrd'
@@ -752,4 +782,46 @@ def test_corrections_of_ir_raman_xray(app, tmp_path):
     assert w.corr_section.isVisibleTo(w.corr_section.parentWidget()) and w.ir_y.isEnabled() and not w.ka2_on.isEnabled()
     w.ir_y.setCurrentIndex(w.ir_y.findData('abs')); w.redraw_now()
     assert w.spec_plot.ax.get_ylabel() == 'Abs' and abs(w.peaks_table()[1][0][4] - 1700) < 3
+    w.close()
+
+
+def test_spa_y_codes(tmp_path):
+    import struct
+    import cary_reader
+    n = 100
+    head = bytearray(600)
+    head[30:34] = b'name'
+    def entry(i, key, pos, size=0):
+        at = 288 + 16 * i
+        head[at] = key
+        struct.pack_into('<II', head, at + 2, pos, size)
+    entry(0, 2, 400)
+    entry(1, 3, 600, 4 * n)
+    struct.pack_into('<I', head, 404, n)
+    struct.pack_into('<ff', head, 416, 4000.0, 400.0)
+    data = (np.linspace(1, 2, n)).astype('<f4').tobytes()
+    p = tmp_path / 'a.spa'
+    for code, label, kind in ((17, 'Abs', 'ir'), (11, 'Transmittance (%)', 'ir'), (31, 'Raman intensity', 'raman')):
+        struct.pack_into('<I', head, 412, code)
+        p.write_bytes(bytes(head) + data)
+        t = cary_reader.read(str(p)).traces[0]
+        assert t.y_label == label and t.kind == kind and t.name == 'name' and t.x[0] == 4000
+
+
+def test_y_axis_follows_each_tab(app, tmp_path):
+    """A tab with values around 100 must not freeze y for one with values around 100000 (it did: rounding the Y fields)."""
+    import spectra_viewer
+    a = tmp_path / 'a.csv'
+    a.write_text('Wavenumber [1/cm];Transmittance %\n' + ''.join(f'{v};{90 + 9 * np.sin(v / 50):.3f}\n' for v in range(400, 4000, 4)), encoding='utf-8')
+    b = tmp_path / 'b.xy'
+    b.write_text(''.join(f'{v / 10} {1000 + 90000 * np.exp(-((v / 10 - 30) / 1) ** 2):.0f}\n' for v in range(100, 600)), encoding='latin-1')
+    w = spectra_viewer.MainWindow([str(a), str(b)])
+    w.show(); app.processEvents()
+    for key, top in ((('ir',), 99), (('xrd',), 91000), (('ir',), 99), (('xrd',), 91000)):
+        w.show_experiment(key); w.redraw_now(); app.processEvents(); w.redraw_now(); app.processEvents()
+        assert w.spec_plot.ax.get_ylim()[1] >= top and w.spec_plot.ax.get_ylim()[1] < 3 * top, key
+        assert w.auto_y.isChecked() and not (w.spec_plot.view or {}).get('y')
+        cur = w.tree.currentItem()
+        assert cur is not None and not cur.isHidden()
+    assert w.peak_table.item(0, 5).text() == '30.0'                              # 2-theta with a decimal
     w.close()

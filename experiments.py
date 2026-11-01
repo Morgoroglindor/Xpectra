@@ -202,6 +202,7 @@ class ExperimentTabs:
         for s in (self.ax_x.lo, self.ax_x.hi, self.cursor_spin):
             s.setSuffix(unit)
         at_max = {'cm⁻¹': 'Band (cm⁻¹)', '2θ': 'Peak (°)'}.get(axis, 'λmax (nm)')
+        self.peak_table.setHorizontalHeaderItem(3, QtWidgets.QTableWidgetItem(i18n.tr('Value at λmax' if axis == 'nm' else 'Value at peak')))
         peaks = {'cm⁻¹': 'Peaks (cm⁻¹)', '2θ': 'Peaks (°)'}.get(axis, 'Peaks (nm)')
         for col, text in ((2, at_max), (5, peaks)):
             self.peak_table.setHorizontalHeaderItem(col, QtWidgets.QTableWidgetItem(i18n.tr(text)))
@@ -229,6 +230,12 @@ class ExperimentTabs:
             return not hide
         for i in range(self.tree.topLevelItemCount()):
             walk(self.tree.topLevelItem(i))
+        cur = self.tree.currentItem()                       # Details shows something of this tab
+        if cur is None or cur.isHidden() or (cur.parent() is not None and cur.parent().isHidden()):
+            visible = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())
+                       if not self.tree.topLevelItem(i).isHidden()]
+            if visible:
+                self.tree.setCurrentItem(visible[0])
 
     # ---------------------------------------------------------------------------------------- sessions
     def experiments_saved(self):

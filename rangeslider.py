@@ -163,8 +163,11 @@ class AxisRange(QtWidgets.QWidget):
         self._quiet = False
 
     def set_decimals(self, d):
+        """(Quietly: the rounding this may do to the fields is nobody moving the axis.)"""
+        was, self._quiet = self._quiet, True
         for s in (self.lo, self.hi):
             s.setDecimals(d)
+        self._quiet = was
 
     def show_range(self, bounds, values):
         """Show the axis without emitting: slider bounds (the data's extent) and the current limits."""

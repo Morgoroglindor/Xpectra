@@ -1761,7 +1761,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                     ax.plot([wl], [a + off], '^' if opts.deriv == 2 else 'v', color=col, ms=6, mec='none')
                     if not any(abs(wl - w2) < 12 and abs(a + off - a2) < 0.04 * (tallest or 1) for w2, a2 in placed):
                         placed.append((wl, a + off))
-                        ax.annotate(f'{wl:.0f}', (wl, a + off), xytext=(0, -12 if opts.deriv == 2 else 7),
+                        ax.annotate(spectra.peak_text(t, wl), (wl, a + off), xytext=(0, -12 if opts.deriv == 2 else 7),
                                     textcoords='offset points',
                                     ha='center', fontsize=8, color=col)
         many = len(lines) > MANY_LINES                      # hundreds of scans (a kinetics run): one collection
@@ -2139,7 +2139,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         for r, (t, (lwl, la), at, pk) in enumerate(rows):
             dec = 1 if t.kind == 'fluorescence' else 4
             vals = [t.label, t.describe, f'{lwl:.1f}' if lwl == lwl else '', f'{la:.{dec}f}' if la == la else '',
-                    f'{at:.{dec}f}' if at == at else '', ', '.join(f'{w:.0f}' for w, _a in sorted(pk))]
+                    f'{at:.{dec}f}' if at == at else '', ', '.join(spectra.peak_text(t, w) for w, _a in sorted(pk))]
             for col, v in enumerate(vals):
                 item = QtWidgets.QTableWidgetItem(v)
                 if col == 0:

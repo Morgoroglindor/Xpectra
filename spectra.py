@@ -344,6 +344,11 @@ def uses_nm(trace):
     return getattr(trace, 'kind', 'absorbance') not in ('ir', 'raman', 'xrd')
 
 
+def peak_text(trace, x):
+    """A peak's position for a label: 2-theta with one decimal, the others whole."""
+    return f'{x:.1f}' if getattr(trace, 'kind', '') == 'xrd' else f'{x:.0f}'
+
+
 def x_unit(trace):
     """The unit of a trace's x, for labels."""
     return {'ir': 'cm⁻¹', 'raman': 'cm⁻¹', 'xrd': '°'}.get(getattr(trace, 'kind', ''), 'nm')

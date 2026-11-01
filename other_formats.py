@@ -7,8 +7,8 @@ other_formats.py - infrared, Raman and X-ray diffraction files, as Traces of kin
     X-ray           .xrdml (PANalytical), .ras .rasx (Rigaku), .uxd .brml (Bruker)
 
 read(path) returns a CaryFile, or None when the file is none of these (the other readers try it). Only the text tables
-have been tried on an instrument's own file; the others follow the published layouts and are checked for sanity, so a
-file they do not understand gives a message, not wrong numbers.
+and every format here were tried on real files from public test sets (see the README; tests/test_real_formats.py); a file a
+reader does not understand gives a message.
 """
 import csv
 import math
@@ -151,7 +151,8 @@ def read_xy(path):
 
 # ------------------------------------------------------------------------------------------------ JCAMP-DX
 _LDR = re.compile(r'^##\s*([^=]+?)\s*=\s*(.*)$')
-_ASDF = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[@A-Ia-i]\d*|[%J-Rj-r]\d*|[S-Zs]\d*')
+_ASDF = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]\d+)?|[@A-Ia-i]\d*|[%J-Rj-r]\d*|[S-Zs]\d*')
+_PLAIN = re.compile(r'^[\s,;+\-.\deE]*$')                 # only plain numbers (4400E839 is x, then a compressed y)
 _SQZ = {c: v for v, c in enumerate('@ABCDEFGHI')} | {c: -(v + 1) for v, c in enumerate('abcdefghi')}
 _DIF = {c: v for v, c in enumerate('%JKLMNOPQR')} | {c: -(v + 1) for v, c in enumerate('jklmnopqr')}
 _DUP = {c: v + 1 for v, c in enumerate('STUVWXYZs')}
@@ -159,6 +160,9 @@ _DUP = {c: v + 1 for v, c in enumerate('STUVWXYZs')}
 
 def _asdf_line(line):
     """(x, [y values], whether the line ended in a DIF form) of one data line, with the compressed forms expanded."""
+    if _PLAIN.match(line) and not re.search(r'\d[eE]\d{3}', line):
+        numbers = re.findall(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?', line)
+        return (float(numbers[0]), [float(v) for v in numbers[1:]], False) if numbers else (None, [], False)
     tokens = _ASDF.findall(line)
     if not tokens:
         return None, [], False
@@ -192,6 +196,8 @@ def read_jcamp(path):
         m = _LDR.match(line)
         if m:
             key = m.group(1).upper().replace(' ', '').replace('-', '').replace('_', '')
+            if key == 'TITLE' and data is None:             # a new block: not the settings of the LINK around it
+                cur = {}
             if key == 'END':
                 if data is not None:
                     blocks.append((cur, data))
@@ -274,7 +280,7 @@ def _jcamp_xy(head, form, rows):
         y.extend(ys)
         last_dif = dif
     n = int(float(head.get('NPOINTS', len(y))))
-    if len(y) < 2 or abs(len(y) - n) > max(2, 0.01 * n):
+    if len(y) < 2 or abs(len(y) - n) > 1:
         raise ValueError(f'JCAMP data: {len(y)} values read, {n} declared')
     y = np.array(y[:n], float)
     x = np.linspace(float(head['FIRSTX']), float(head['LASTX']), len(y))
@@ -282,10 +288,66 @@ def _jcamp_xy(head, form, rows):
 
 
 # ------------------------------------------------------------------------------------------------ Thermo
-SPC_KINDS = {4: 'ir', 5: 'ir', 7: 'absorbance', 8: 'xrd', 11: 'raman', 12: 'fluorescence'}
-SPC_X = {1: 'ir', 2: 'ir', 3: 'absorbance', 13: 'raman', 18: 'xrd'}
-SPC_Y = {2: 'Abs', 4: 'Counts', 11: 'Percent', 12: 'Intensity (a.u.)', 13: 'Relative intensity', 128: 'Transmittance',
-         129: 'Reflectance', 131: 'Emission'}
+SPC_KINDS = {4: 'ir', 5: 'ir', 6: 'absorbance', 7: 'xrd', 10: 'raman', 11: 'fluorescence'}   # fexper
+SPC_X = {1: 'ir', 2: 'ir', 3: 'absorbance', 13: 'raman', 18: 'xrd'}                          # fxtype
+SPC_X_NAMES = {0: 'x', 1: 'Wavenumbers', 2: 'Wavelength (µm)', 3: 'Nanometers', 4: 'Time (s)', 5: 'Time (min)', 13: 'Raman shift (cm⁻¹)',
+               14: 'Energy (eV)', 17: 'Channel', 18: '2θ (°)', 22: 'Data points'}
+SPC_Y = {1: 'Interferogram', 2: 'Abs', 3: 'Kubelka-Munk', 4: 'Counts', 5: 'Volts', 10: 'log(1/R)', 11: 'Percent',
+         12: 'Intensity (a.u.)', 13: 'Relative intensity', 14: 'Energy', 128: 'Transmittance', 129: 'Reflectance', 131: 'Emission'}
+SPC_NOT_OPTICAL = {9: 'mass spectrum (m/z)', 10: 'NMR (ppm)'}                                # fxtype
+
+
+def _spc_trace(path, name, x, y, exper, xtype, ytype, labels, comment):
+    if xtype in SPC_NOT_OPTICAL:
+        raise ValueError(f'{os.path.basename(path)}: a {SPC_NOT_OPTICAL[xtype]} SPC file: this program reads optical spectra '
+                         'and diffraction')
+    x_mode = labels[0] if labels and labels[0] else SPC_X_NAMES.get(xtype, 'x')
+    named = 'absorbance' if 'wavelength' in x_mode.lower() or '(nm)' in x_mode.lower() else None   # the file's own title
+    kind = SPC_KINDS.get(exper) or SPC_X.get(xtype) or named or 'ir'
+    y_mode = labels[1] if labels and len(labels) > 1 and labels[1] else SPC_Y.get(ytype) or (
+        'Intensity (counts)' if kind == 'xrd' else 'Intensity (a.u.)')
+    return trace_of(path, name, x, y, kind, y_mode, x_mode, {'Comment': comment} if comment else None)
+
+
+def _axis_labels(raw):
+    """The file's own axis titles (30 bytes, x and y and z separated by zero bytes)."""
+    return [c.decode('latin-1').strip() for c in raw.split(b'\0')[:3]]
+
+
+def read_spc_old(path, b):
+    """The old SPC format (byte 1 = 0x4D): a 224-byte header, points and x range as floats, then blocks each with its
+    32-byte header; the 32-bit values have their two 16-bit words the other way round."""
+    flags, exp = b[0], struct.unpack_from('<h', b, 2)[0]
+    npts = int(struct.unpack_from('<f', b, 4)[0])
+    first, last = struct.unpack_from('<ff', b, 8)
+    xtype, ytype = b[16], b[17]
+    comment = b[64:194].split(b'\0')[0].decode('latin-1').strip()
+    labels = _axis_labels(b[194:224]) if flags & 32 else None
+    if not 1 < npts < 10_000_000:
+        raise ValueError(f'{os.path.basename(path)}: not an SPC layout this program knows')
+    x = np.linspace(first, last, npts)
+    pos, traces = 224, []
+    while pos + 32 <= len(b):
+        sub_exp = struct.unpack_from('<b', b, pos + 1)[0]
+        n = struct.unpack_from('<I', b, pos + 16)[0] or npts
+        if n != npts or pos + 32 + 4 * n > len(b):
+            break
+        use = sub_exp if 0 < sub_exp < 128 else exp
+        pos += 32
+        if use == 128:
+            y = np.frombuffer(b, '<f4', n, pos).astype(float)
+        else:
+            words = np.frombuffer(b, '<u2', 2 * n, pos).astype(np.int64)
+            raw = words[0::2] * 65536 + words[1::2]
+            raw = np.where(raw >= 2 ** 31, raw - 2 ** 32, raw)
+            y = raw * 2.0 ** (use - 32)
+        pos += 4 * n
+        traces.append((x, y))
+    if not traces:
+        raise ValueError(f'{os.path.basename(path)}: not an SPC layout this program knows')
+    stem = _stem(path)
+    return file_of(path, [_spc_trace(path, stem if len(traces) == 1 else f'{stem}_{k + 1}', xk, yk, 0, xtype, ytype, labels, comment)
+                          for k, (xk, yk) in enumerate(traces)])
 
 
 def read_spc(path):
@@ -293,17 +355,21 @@ def read_spc(path):
     and a block per spectrum, each with a 32-byte header."""
     with open(path, 'rb') as fh:
         b = fh.read()
-    if len(b) < 544:
+    if len(b) < 256:
         raise ValueError(f'{os.path.basename(path)}: too short for an SPC file')
     flags, version, exper, exp = b[0], b[1], b[2], struct.unpack_from('<b', b, 3)[0]
+    if version == 0x4D:
+        return read_spc_old(path, b)
     if version != 0x4B:
-        raise ValueError(f'{os.path.basename(path)}: an older SPC format (0x{version:02X}), not read yet: '
-                         'send me an example, or export it as text')
+        raise ValueError(f'{os.path.basename(path)}: an SPC version not read yet (0x{version:02X}): export it as text')
     npts = struct.unpack_from('<i', b, 4)[0]
     first, last = struct.unpack_from('<dd', b, 8)
     nsub = struct.unpack_from('<i', b, 24)[0] or 1
     xtype, ytype = b[28], b[29]
     comment = b[88:218].split(b'\0')[0].decode('latin-1').strip()
+    labels = _axis_labels(b[218:248]) if flags & 32 else None
+    if xtype in SPC_NOT_OPTICAL:
+        _spc_trace(path, '', [], [], exper, xtype, ytype, labels, comment)   # says why
     pos = 512
     single16, xvals, xyxy = bool(flags & 1), bool(flags & 128), bool(flags & 64)
     x = None
@@ -316,7 +382,6 @@ def read_spc(path):
         if npts < 2:
             raise ValueError('SPC file without points')
         x = np.linspace(first, last, npts)
-    kind = SPC_KINDS.get(exper) or SPC_X.get(xtype) or 'ir'
     traces = []
     stem = _stem(path)
     for k in range(nsub):
@@ -331,7 +396,7 @@ def read_spc(path):
             n = sub_n
             xk = np.frombuffer(b, '<f4', n, pos).astype(float)
             pos += 4 * n
-        scale_exp = sub_exp if sub_exp else exp
+        scale_exp = sub_exp if 0 < sub_exp < 128 else exp
         if exp == -128:                                     # IEEE floats
             y = np.frombuffer(b, '<f4', n, pos).astype(float); pos += 4 * n
         elif single16:
@@ -339,12 +404,7 @@ def read_spc(path):
         else:
             y = np.frombuffer(b, '<i4', n, pos).astype(float) * 2.0 ** scale_exp / 2 ** 32; pos += 4 * n
         name = stem if nsub == 1 else f'{stem}_{k + 1}'
-        x_mode = 'Nanometers' if xtype == 3 else 'Wavelength (µm)' if xtype == 2 else None
-        if kind in ('ir', 'raman') and xtype == 13:
-            x_mode, kind = 'Raman shift (cm⁻¹)', 'raman'
-        y_mode = SPC_Y.get(ytype) or ('Intensity (counts)' if kind == 'xrd' else 'Intensity (a.u.)')
-        tr = trace_of(path, name, xk, y, kind, y_mode, x_mode, {'Comment': comment} if comment else None)
-        traces.append(tr)
+        traces.append(_spc_trace(path, name, xk, y, exper, xtype, ytype, labels, comment))
     return file_of(path, traces)
 
 
@@ -374,8 +434,9 @@ def read_spa(path):
     if not (1 < n <= size // 4 + 1 and 0 < first < 1e6 and 0 < last < 1e6):
         raise ValueError(f'{os.path.basename(path)}: not a SPA layout this program knows')
     y = np.frombuffer(b, '<f4', min(n, size // 4), data).astype(float)
-    return file_of(path, [trace_of(path, title, np.linspace(first, last, len(y)), y, 'ir',
-                                   {17: 'Transmittance (%)', 11: 'Abs'}.get(y_code, 'Signal'))])
+    y_mode = {11: 'Transmittance (%)', 17: 'Abs', 16: 'Reflectance (%)', 12: 'log(1/R)', 20: 'Kubelka-Munk', 22: 'Volts',
+              26: 'Photoacoustic', 31: 'Raman intensity'}.get(y_code, 'Signal')
+    return file_of(path, [trace_of(path, title, np.linspace(first, last, len(y)), y, 'raman' if y_code == 31 else 'ir', y_mode)])
 
 
 # ------------------------------------------------------------------------------------------------ X-ray
@@ -386,7 +447,11 @@ def _local(tag):
 def read_xrdml(path):
     """PANalytical .xrdml: XML, each dataPoints with its positions (start and end, or a list) and its intensities."""
     root = ET.parse(path).getroot()
-    sample = next((e.text for e in root.iter() if _local(e.tag) == 'name' and e.text), None)
+    sample = None
+    for e in root.iter():
+        if _local(e.tag) == 'sample':
+            sample = next((k.text.strip() for k in e if _local(k.tag) in ('name', 'id') and k.text and k.text.strip()), None)
+            break
     traces = []
     for dp in (e for e in root.iter() if _local(e.tag) == 'dataPoints'):
         y = None
@@ -462,36 +527,54 @@ def read_rasx(path):
 
 
 def read_uxd(path):
-    """Bruker .uxd: text; _KEY=value and ; comments, then rows '2-theta counts', or counts alone after _START and _STEPSIZE."""
+    """Bruker .uxd: text; _KEY=value and ; comments. After _COUNTS / _CPS rows of values at _START + _STEPSIZE each; after
+    _2THETACOUNTS / _2THETACPS pairs; without either, as the row looks. The settings carry over; each section is a scan."""
     start = step = None
-    x, y = [], []
+    scans, x, y = [], [], []
+    pairs = None
+
+    def close():
+        nonlocal x, y
+        if len(x) > 1:
+            scans.append((x, y))
+        x, y = [], []
     with open(path, encoding='latin-1') as fh:
         for line in fh:
             s = line.strip()
             if not s or s.startswith(';'):
                 continue
             if s.startswith('_'):
-                k, _, v = s.partition('=')
+                k, eq, v = s.partition('=')
                 k = k.strip().upper()
+                if not eq and k in ('_COUNTS', '_CPS', '_2THETACOUNTS', '_2THETACPS', '_THETACOUNTS', '_THETACPS'):
+                    close()
+                    pairs = 'THETA' in k
+                    continue
                 try:
                     if k in ('_START', '_2THETA'):
+                        close()
                         start = float(v)
                     elif k == '_STEPSIZE':
                         step = float(v)
                 except ValueError:
                     pass
                 continue
-            cells = s.split()
             try:
-                if len(cells) >= 2:
-                    x.append(float(cells[0])); y.append(float(cells[1]))
-                elif start is not None and step:
-                    x.append(start + step * len(y)); y.append(float(cells[0]))
+                cells = [float(c) for c in s.replace(',', ' ').split()]
             except ValueError:
                 continue
-    if len(x) < 2:
+            if pairs or (pairs is None and len(cells) == 2):
+                if len(cells) >= 2:
+                    x.append(cells[0]); y.append(cells[1])
+            elif start is not None and step:
+                for v in cells:
+                    x.append(start + step * len(y)); y.append(v)
+    close()
+    if not scans:
         raise ValueError(f'{os.path.basename(path)}: no scan in this UXD file')
-    return file_of(path, [trace_of(path, _stem(path), x, y, 'xrd', 'Intensity (counts)')])
+    stem = _stem(path)
+    return file_of(path, [trace_of(path, stem if len(scans) == 1 else f'{stem}_{k + 1}', a, b, 'xrd', 'Intensity (counts)')
+                          for k, (a, b) in enumerate(scans)])
 
 
 def read_brml(path):

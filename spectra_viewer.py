@@ -866,16 +866,22 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.ax_y.changed.connect(self._y_from_slider)
         prow.addWidget(self.ax_y)
         prow.addWidget(self.spec_plot, 1)
+        self.ax_y2 = AxisRange('Y', 4, vertical=True)       # on the right: the last graph, when there are several
+        self.ax_y2.setToolTip('The y range of the lower graph; moving it switches Auto Y off')
+        self.ax_y2.changed.connect(self._y2_from_slider)
+        self.ax_y2.setVisible(False)
+        prow.addWidget(self.ax_y2)
         pl.addLayout(prow, 1)
         self.ax_x = AxisRange('Wavelength', 1, ' nm')
         self.ax_x.setToolTip('The wavelength range shown: drag the ends, or the band to move it; or type the limits')
         self.ax_x.changed.connect(lambda a, b: self.spec_plot.set_limits(x=(a, b)))
         yrow = QtWidgets.QHBoxLayout(); yrow.setSpacing(6)
         yrow.addWidget(self.ax_x, 1)
-        self.ax_panel = QtWidgets.QComboBox(); self.ax_panel.setToolTip('Which panel the Y slider sets')
+        self.ax_panel = QtWidgets.QComboBox(); self.ax_panel.setToolTip('Which graph this Y slider sets')
+        self.ax_panel.setFixedWidth(84)
         self.ax_panel.currentIndexChanged.connect(lambda *_: self._axes_from_plot())
         self.ax_panel.setVisible(False)
-        yrow.addWidget(self.ax_panel)
+        self.ax_y.layout().insertWidget(0, self.ax_panel)   # on the Y slider it belongs to
         self.auto_y = QtWidgets.QCheckBox('Auto Y'); self.auto_y.setChecked(True)
         self.auto_y.setToolTip('Y follows the spectra shown (switched off by moving the Y slider or zooming y)')
         self.auto_y.toggled.connect(self._auto_y_toggled)
@@ -1516,9 +1522,10 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         """The axis sliders show the plot: bounds = the data's extent, values = the limits on show."""
         c = self.spec_plot
         has = bool(c.panels and self.all_traces())
-        for w in (self.ax_x, self.ax_y, self.cursor_slider, self.auto_y):   # nothing to show: nothing to slide
+        for w in (self.ax_x, self.ax_y, self.ax_y2, self.cursor_slider, self.auto_y):   # nothing to show: nothing to slide
             w.setEnabled(has)
         if not has:
+            self.ax_y2.setVisible(False)
             return
         ax = c.ax
         self.ax_x.show_range(getattr(c, 'data_x', ax.get_xlim()), sorted(ax.get_xlim()))   # bounds: the files' wavelengths
@@ -1528,15 +1535,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             cur = min(self.ax_panel.currentIndex(), len(names) - 1)
             self.ax_panel.clear(); self.ax_panel.addItems(names); self.ax_panel.setCurrentIndex(max(cur, 0))
             self.ax_panel.blockSignals(False)
-        self.ax_panel.setVisible(len(names) > 1)
-        i = max(self.ax_panel.currentIndex(), 0)
-        p = c.panels[i]
-        lo, hi = getattr(p, 'data_y', None) or p.get_ylim()      # the data's range (kept by _draw_group)
-        pad = 0.25 * ((hi - lo) or abs(hi) or 1.0)
-        self.ax_y.label.setText(p.get_ylabel().split(' (')[0][:14] or 'Y')
-        span = abs(hi - lo) or 1.0
-        self.ax_y.set_decimals(max(0, min(8, 3 - int(np.floor(np.log10(span))))))
-        self.ax_y.show_range((lo - pad, hi + pad), p.get_ylim())
+        self.ax_panel.setVisible(len(names) > 2)            # two graphs: a slider each, nothing to choose
+        self.ax_y2.setVisible(len(names) > 1)
+        self._show_y(self.ax_y, c.panels[self._left_panel()])
+        if len(names) > 1:
+            self._show_y(self.ax_y2, c.panels[-1])
         if c.view and c.view.get('y'):
             self.auto_y.blockSignals(True); self.auto_y.setChecked(False); self.auto_y.blockSignals(False)
         lo_x, hi_x = self.ax_x.slider.bounds()              # the λ slider spans the data too
@@ -1546,9 +1549,31 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             self.cursor_slider.setValue(round(self.cursor_wl * 2))
         self.cursor_slider.blockSignals(False)
 
-    def _y_from_slider(self, lo, hi):
+    def _show_y(self, slider, p):
+        """A Y slider shows graph p: bounds = its data's range (kept by _draw_group), values = the limits on show."""
+        lo, hi = getattr(p, 'data_y', None) or sorted(p.get_ylim())
+        pad = 0.25 * ((hi - lo) or abs(hi) or 1.0)
+        slider.label.setText(p.get_ylabel().split(' (')[0][:14] or 'Y')
+        span = abs(hi - lo) or 1.0
+        slider.set_decimals(max(0, min(8, 3 - int(np.floor(np.log10(span))))))
+        slider.show_range((lo - pad, hi + pad), sorted(p.get_ylim()))
+
+    def _left_panel(self):
+        """The graph of the left Y slider: the first of two, the one chosen of more."""
+        n = len(self.spec_plot.panels)
+        return 0 if n <= 2 else min(max(self.ax_panel.currentIndex(), 0), n - 1)
+
+    def _set_y(self, lo, hi, panel):
         self.auto_y.blockSignals(True); self.auto_y.setChecked(False); self.auto_y.blockSignals(False)
-        self.spec_plot.set_limits(y=(lo, hi), panel=max(self.ax_panel.currentIndex(), 0))
+        p = self.spec_plot.panels[panel]
+        limits = (hi, lo) if p.yaxis_inverted() else (lo, hi)  # a reversed axis (2nd derivative in paper style) stays so
+        self.spec_plot.set_limits(y=limits, panel=panel)
+
+    def _y_from_slider(self, lo, hi):
+        self._set_y(lo, hi, self._left_panel())
+
+    def _y2_from_slider(self, lo, hi):
+        self._set_y(lo, hi, len(self.spec_plot.panels) - 1)
 
     def _auto_y_toggled(self, on):
         if on:
@@ -2778,6 +2803,8 @@ map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+<br><br><b>The y axis of each graph</b>: with two graphs, the Y slider on the left moves the top one and the one on the right the
+bottom one (with more, the right one the last, and a list chooses for the left one); double-click to the left of a graph (its numbers or title) for its y title, limits, ticks and scale.
 <br><br><b>Title and legend</b> (Text &amp; axes): type a title; Edit legend…, or double-click the legend, renames its entries;
 drag it to move it.
 <br><br><b>Experiment tabs</b> (above Spectra, Analysis and Map): one per kind of the files open - UV-vis, Fluorescence, CD,

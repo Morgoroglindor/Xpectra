@@ -876,3 +876,55 @@ def test_title_box_and_legend_editor(app, dsw_file, tmp_path, monkeypatch):
     w.plot_title.setText(''); w.title_typed(); w.redraw_now()
     assert c.panels[0].get_title() == ''
     w.close()
+
+
+def test_second_graph_has_its_own_y(app, dsw_file, tmp_path):
+    import graph_tools
+    import spectra_viewer
+    from types import SimpleNamespace as NS
+    x, y = spectrum(peak=450, height=0.9)
+    jw = tmp_path / 'cd.jws'
+    jw.write_bytes(_jws_old_bytes(800, 200, [20 * np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
+    w.add_combo(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.show(); app.processEvents(); w.redraw_now()
+    c = w.spec_plot
+    top = c.panels[0].get_ylim()
+    d = graph_tools.AxisDialog(w, 'spectra', c, panel=1)
+    assert d.panel.count() == 2 and d.panel.currentData() == 1 and d.yt.placeholderText().startswith('CD')
+    d.yt.setText('Δε'); d.y0.setText('-50'); d.y1.setText('50'); d.ys.setText('25'); d.revy.setChecked(True); d.apply(); w.redraw_now()
+    a, b = c.panels
+    assert b.get_ylabel() == 'Δε' and sorted(b.get_ylim()) == [-50, 50] and b.yaxis_inverted()
+    assert abs(b.get_yticks()[1] - b.get_yticks()[0]) == 25
+    assert a.get_ylabel().startswith('Abs') and a.get_ylim() == pytest.approx(top) and not a.yaxis_inverted()   # the first untouched
+    # switching graph in the dialog keeps what was typed for the other
+    d = graph_tools.AxisDialog(w, 'spectra', c)
+    d.yt.setText('Absorbance'); d.panel.setCurrentIndex(1)
+    assert d.yt.text() == 'Δε'
+    d.panel.setCurrentIndex(0); assert d.yt.text() == 'Absorbance'
+    d.apply(); w.redraw_now()
+    assert a.figure is c.fig and c.panels[0].get_ylabel() == 'Absorbance' and c.panels[1].get_ylabel() == 'Δε'
+    # two graphs: a Y slider each, left the top one, right the bottom one, each leaving the other alone
+    assert w.ax_y2.isVisibleTo(w) and not w.ax_panel.isVisibleTo(w)
+    assert w.ax_y.label.text().startswith('Absorbance') and w.ax_y2.label.text().startswith('Δε')
+    before = c.panels[0].get_ylim()
+    w.ax_y2.slider.setValues(-10, 10, emit=True)
+    assert sorted(c.panels[1].get_ylim()) == [-10, 10] and c.panels[0].get_ylim() == before and c.panels[1].yaxis_inverted()
+    w.ax_y.slider.setValues(0.1, 0.5, emit=True)
+    assert sorted(c.panels[0].get_ylim()) == pytest.approx([0.1, 0.5]) and sorted(c.panels[1].get_ylim()) == [-10, 10]
+    assert not w.auto_y.isChecked()
+    w.redraw_now()                                                               # kept on a redraw
+    assert sorted(c.panels[1].get_ylim()) == [-10, 10] and sorted(w.ax_y2.slider.values()) == pytest.approx([-10, 10])
+    w.auto_y.setChecked(True); w.redraw_now()
+    assert (w.spec_plot.view or {}).get('y') in (None, {})
+    # one graph: the right slider goes
+    w.show_experiment(('cd',)); w.redraw_now()
+    assert not w.ax_y2.isVisibleTo(w)
+    w.show_experiment(('absorbance', 'cd')); w.redraw_now()
+    c = w.spec_plot
+    # a double-click beside a graph opens that graph
+    c.draw()
+    bb = c.panels[1].get_window_extent()
+    assert w.panel_at(c, NS(y=(bb.y0 + bb.y1) / 2)) == 1
+    bb = c.panels[0].get_window_extent()
+    assert w.panel_at(c, NS(y=(bb.y0 + bb.y1) / 2)) == 0
+    w.close()

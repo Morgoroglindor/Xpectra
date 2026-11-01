@@ -242,10 +242,15 @@ class ColourButton(QtWidgets.QPushButton):
 
 
 # ------------------------------------------------------------------------------------------------ graph dialogs
-class AxisDialog(QtWidgets.QDialog):
-    """Titles, limits, tick spacing, log and reversed scale of a plot (double-click an axis)."""
+def panel_opts(o, i):
+    """The y settings of graph i of a plot: the first's are in o itself, the others' in o['panels'] (a plain dict for sessions)."""
+    return o if i == 0 else o.setdefault('panels', {}).setdefault(str(i), {})
 
-    def __init__(self, win, key, canvas, parent=None):
+
+class AxisDialog(QtWidgets.QDialog):
+    """Titles, limits, tick spacing, log and reversed scale of a plot (double-click an axis); y for each of its graphs."""
+
+    def __init__(self, win, key, canvas, parent=None, panel=0):
         super().__init__(parent or win)
         self.win, self.key, self.c = win, key, canvas
         self.setWindowTitle('Axes of the plot')
@@ -254,26 +259,75 @@ class AxisDialog(QtWidgets.QDialog):
         f = QtWidgets.QFormLayout(self)
         self.title = QtWidgets.QLineEdit(o.get('title', '')); self.title.setPlaceholderText('none')
         self.xt = QtWidgets.QLineEdit(o.get('x', '')); self.xt.setPlaceholderText(canvas.panels[-1].get_xlabel() or 'automatic')
-        self.yt = QtWidgets.QLineEdit(o.get('y', '')); self.yt.setPlaceholderText(ax.get_ylabel() or 'automatic')
-        f.addRow('Plot title', self.title); f.addRow('x title', self.xt); f.addRow('y title', self.yt)
+        f.addRow('Plot title', self.title); f.addRow('x title', self.xt)
         self.x0, self.x1 = self._num(min(ax.get_xlim())), self._num(max(ax.get_xlim()))
-        self.y0, self.y1 = self._num(min(ax.get_ylim())), self._num(max(ax.get_ylim()))
-        for label, a, b in (('x from / to', self.x0, self.x1), ('y from / to', self.y0, self.y1)):
-            row = QtWidgets.QHBoxLayout(); row.addWidget(a); row.addWidget(b); f.addRow(label, row)
+        row = QtWidgets.QHBoxLayout(); row.addWidget(self.x0); row.addWidget(self.x1); f.addRow('x from / to', row)
         self.xs = QtWidgets.QLineEdit(_cell(o.get('xstep'))); self.xs.setPlaceholderText('automatic')
-        self.ys = QtWidgets.QLineEdit(_cell(o.get('ystep'))); self.ys.setPlaceholderText('automatic')
-        f.addRow('x tick every', self.xs); f.addRow('y tick every', self.ys)
-        self.logy = QtWidgets.QCheckBox('Logarithmic y'); self.logy.setChecked(bool(o.get('logy')))
+        f.addRow('x tick every', self.xs)
         self.logx = QtWidgets.QCheckBox('Logarithmic x'); self.logx.setChecked(bool(o.get('logx')))
         self.revx = QtWidgets.QCheckBox('Reverse x'); self.revx.setChecked(bool(o.get('revx', win.default_reverse_x(key))))
-        self.revy = QtWidgets.QCheckBox('Reverse y'); self.revy.setChecked(bool(o.get('revy')))
-        for w in (self.logy, self.logx, self.revx, self.revy):
-            f.addRow('', w)
+        f.addRow('', self.logx); f.addRow('', self.revx)
+        # the y axis of one graph
+        self.panel = QtWidgets.QComboBox()
+        for i, p in enumerate(canvas.panels):
+            self.panel.addItem(f'{i + 1}: {p.get_ylabel().split(" (")[0] or "graph"}', i)
+        self.panel.setToolTip('Which graph of this plot the y settings below are for')
+        if len(canvas.panels) > 1:
+            f.addRow('y axis of graph', self.panel)
+        self.yt = QtWidgets.QLineEdit()
+        self.y0, self.y1 = self._num(0), self._num(1)
+        self.ys = QtWidgets.QLineEdit(); self.ys.setPlaceholderText('automatic')
+        self.logy = QtWidgets.QCheckBox('Logarithmic y')
+        self.revy = QtWidgets.QCheckBox('Reverse y')
+        f.addRow('y title', self.yt)
+        row = QtWidgets.QHBoxLayout(); row.addWidget(self.y0); row.addWidget(self.y1); f.addRow('y from / to', row)
+        f.addRow('y tick every', self.ys); f.addRow('', self.logy); f.addRow('', self.revy)
         box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok |
                                          QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         box.addButton('Automatic', QtWidgets.QDialogButtonBox.ButtonRole.ResetRole).clicked.connect(self.automatic)
         box.accepted.connect(self.apply); box.rejected.connect(self.reject)
         f.addRow(box)
+        self._shown = None
+        self.panel.setCurrentIndex(min(panel, self.panel.count() - 1))
+        self._load(self.panel.currentIndex())
+        self.panel.currentIndexChanged.connect(self._panel_changed)
+
+    def _load(self, i):
+        """The fields show graph i."""
+        d = panel_opts(self.win.axis_opts[self.key], i)
+        ax = self.c.panels[i]
+        self.yt.setText(d.get('y', '')); self.yt.setPlaceholderText(ax.get_ylabel() or 'automatic')
+        self.y0.setText(f'{min(ax.get_ylim()):.6g}'); self.y1.setText(f'{max(ax.get_ylim()):.6g}')
+        self.ys.setText(_cell(d.get('ystep')))
+        self.logy.setChecked(bool(d.get('logy'))); self.revy.setChecked(bool(d.get('revy')))
+        self._shown = i
+        self._limits = (self.y0.text(), self.y1.text())
+
+    def _store(self):
+        """What the fields say, into the settings of the graph they show."""
+        i = self._shown
+        d = panel_opts(self.win.axis_opts[self.key], i)
+        if self.yt.text().strip():
+            d['y'] = self.yt.text().strip()
+        else:
+            d.pop('y', None)
+        v = self._float(self.ys)
+        if v and v > 0:
+            d['ystep'] = v
+        else:
+            d.pop('ystep', None)
+        for k, w in (('logy', self.logy), ('revy', self.revy)):
+            if w.isChecked():
+                d[k] = True
+            else:
+                d.pop(k, None)
+        y0, y1 = self._float(self.y0), self._float(self.y1)
+        if (self.y0.text(), self.y1.text()) != self._limits and None not in (y0, y1) and y1 > y0:
+            self.c.set_limits(y=(y0, y1), panel=i)          # (only when changed: else y stays automatic)
+
+    def _panel_changed(self, i):
+        self._store()
+        self._load(self.panel.itemData(i))
 
     @staticmethod
     def _num(v):
@@ -290,36 +344,34 @@ class AxisDialog(QtWidgets.QDialog):
     def automatic(self):
         """Back to what the program chooses, keeping the titles."""
         o = self.win.axis_opts[self.key]
-        for k in ('xstep', 'ystep', 'logy', 'logx', 'revx', 'revy'):
-            o.pop(k, None)
+        for d in [o] + list(o.get('panels', {}).values()):
+            for k in ('xstep', 'ystep', 'logy', 'logx', 'revx', 'revy'):
+                d.pop(k, None)
         self.c.view = None
         self.accept()
         self.win.redraw()
 
     def apply(self):
         o = self.win.axis_opts[self.key]
-        for k, w in (('title', self.title), ('x', self.xt), ('y', self.yt)):
+        self._store()
+        for k, w in (('title', self.title), ('x', self.xt)):
             if w.text().strip():
                 o[k] = w.text().strip()
             else:
                 o.pop(k, None)
-        for k, w in (('xstep', self.xs), ('ystep', self.ys)):
-            v = self._float(w)
-            if v and v > 0:
-                o[k] = v
-            else:
-                o.pop(k, None)
+        v = self._float(self.xs)
+        if v and v > 0:
+            o['xstep'] = v
+        else:
+            o.pop('xstep', None)
         o['revx'] = self.revx.isChecked()
-        for k, w in (('logy', self.logy), ('logx', self.logx), ('revy', self.revy)):
-            if w.isChecked():
-                o[k] = True
-            else:
-                o.pop(k, None)
-        x0, x1, y0, y1 = (self._float(w) for w in (self.x0, self.x1, self.y0, self.y1))
+        if self.logx.isChecked():
+            o['logx'] = True
+        else:
+            o.pop('logx', None)
+        x0, x1 = self._float(self.x0), self._float(self.x1)
         if None not in (x0, x1) and x1 > x0:
             self.c.set_limits(x=(x0, x1))
-        if None not in (y0, y1) and y1 > y0:
-            self.c.set_limits(y=(y0, y1), panel=0)
         self.accept()
         self.win.redraw()
 
@@ -1206,7 +1258,7 @@ class GraphTools:
                                                        or self._point_click(key, i, x, y))
             c.on_drag = lambda e, c=c: self._drag_legend(c, e)
             c.on_dblclick = lambda i, e, c=c, key=key: self._edit_at(key, c, i, e)
-            c.on_outer_dblclick = lambda e, c=c, key=key: self.open_axes(key, c)
+            c.on_outer_dblclick = lambda e, c=c, key=key: self.open_axes(key, c, self.panel_at(c, e))
 
     def _current(self):
         i = self.tabs.currentIndex()
@@ -1235,7 +1287,7 @@ class GraphTools:
                 m.addSeparator()
                 m.addAction('Exclude / include this point in the fits', lambda: self.toggle_point(*near))
         m.addSeparator()
-        m.addAction('Axes and titles…', lambda: self.open_axes(key, c))
+        m.addAction('Axes and titles…', lambda: self.open_axes(key, c, panel))
         m.addAction('Legend…', lambda: self.open_legend(key, c))
         m.addAction('Copy the graph', lambda: self.copy_graph(c))
         m.exec(QtGui.QCursor.pos())
@@ -1403,23 +1455,22 @@ class GraphTools:
         last, first = c.panels[-1], c.panels[0]
         if o.get('x'):
             last.set_xlabel(o['x'])
-        if o.get('y'):
-            first.set_ylabel(o['y'])
         if o.get('title'):
             first.set_title(o['title'])
-        for ax in c.panels:
-            if ax.get_label() == 'residuals':
-                continue
-            if o.get('logy'):
+        for i, ax in enumerate(c.panels):
+            d = panel_opts(o, i)                            # each graph its own y
+            if d.get('y'):
+                ax.set_ylabel(d['y'])
+            if d.get('logy'):
                 lo, hi = ax.get_ylim()
                 ax.set_yscale('log')
                 if lo <= 0:
                     vals = [float(v) for ln in ax.lines for v in np.asarray(ln.get_ydata(), float).ravel()
                             if np.isfinite(v) and v > 0]
                     ax.set_ylim(min(vals) if vals else 1e-3 * max(hi, 1e-9), hi if hi > 0 else 1)
-            if o.get('ystep') and not o.get('logy'):
-                ax.yaxis.set_major_locator(ticker.MultipleLocator(o['ystep']))
-            if o.get('revy') and not ax.yaxis_inverted():
+            if d.get('ystep') and not d.get('logy'):
+                ax.yaxis.set_major_locator(ticker.MultipleLocator(d['ystep']))
+            if d.get('revy') and not ax.yaxis_inverted():
                 ax.invert_yaxis()
         if o.get('logx'):
             first.set_xscale('log')
@@ -1479,10 +1530,19 @@ class GraphTools:
         return key == 'spectra' and any(t.kind == 'ir' for t in self.all_traces())
 
     # ---------------------------------------------------------------------------------------- dialogs from the menus
-    def open_axes(self, key=None, c=None):
+    @staticmethod
+    def panel_at(c, e):
+        """The graph level with a click outside the plot boxes (on a y axis's numbers or title)."""
+        for i, ax in enumerate(c.panels):
+            bb = ax.get_window_extent()
+            if bb.y0 <= e.y <= bb.y1:
+                return i
+        return 0
+
+    def open_axes(self, key=None, c=None, panel=0):
         if not isinstance(key, str):
             key, c = self._current()
-        AxisDialog(self, key, c).exec()
+        AxisDialog(self, key, c, panel=panel).exec()
 
     def open_legend(self, key=None, c=None):
         if not isinstance(key, str):

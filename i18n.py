@@ -12,6 +12,7 @@ LANGUAGES = (('en', 'English'), ('pt', 'Português'))
 _KEY = '_i18n'
 
 PT = {
+    'y axis of graph': 'Eixo y do gráfico', 'y title': 'Título de y',
     'Title': 'Título', 'Edit legend…': 'Editar legenda…',
     'Corrections': 'Correções', 'IR y': 'y do IV', 'As measured': 'Como medido', 'Absorbance': 'Absorbância',
     'ATR correction': 'Correção de ATR', 'Remove spikes (cosmic rays)': 'Remover picos espúrios (raios cósmicos)',

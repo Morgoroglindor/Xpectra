@@ -161,6 +161,7 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.12.4: PerkinElmer IR (other_formats.read_pe_sp, read_pe_asc), checked on 4 real .sp files against their .asc exports.
   0.12.3: each graph its own y: AxisDialog per graph (axis_opts['panels']), a second Y slider on the right (ax_y2) for the
     last graph. 0.12.2: Stack gives each kind a panel; Title box and Edit legend in Text & axes.
   0.12.1: the readers tried on public test files (rohanisaac/spc with its reference tables: .spc, new and old format, identical;

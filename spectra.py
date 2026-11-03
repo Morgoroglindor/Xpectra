@@ -446,9 +446,11 @@ def y_label(trace, opts):
         return base
     name, unit = (base.split(' (', 1) + [''])[:2]
     unit = unit.rstrip(')')
-    per = 'nm⁻¹' if opts.deriv == 1 else 'nm⁻²'
+    var, per1, per2 = {'ir': ('ν̃', 'cm', 'cm²'), 'raman': ('ν̃', 'cm', 'cm²'),   # d/d(wavenumber): per cm⁻¹ = cm
+                       'xrd': ('2θ', '°⁻¹', '°⁻²')}.get(getattr(trace, 'kind', ''), ('λ', 'nm⁻¹', 'nm⁻²'))
+    per = per1 if opts.deriv == 1 else per2
     d = 'd' if opts.deriv == 1 else 'd²'
-    return f'{d}{name}/dλ{"" if opts.deriv == 1 else "²"} ({(unit + " ") if unit else ""}{per})'
+    return f'{d}{name}/d{var}{"" if opts.deriv == 1 else "²"} ({(unit + " ") if unit else ""}{per})'
 
 
 def abs_at(x, y, wl, window=0.0):

@@ -39,7 +39,7 @@ from version import __version__
 APP_NAME = 'Spectra viewer'
 FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
           '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;'
-          'IR and Raman (*.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.csv *.txt);;'
+          'IR and Raman (*.sp *.SP *.asc *.ASC *.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.csv *.txt);;'
           'X-ray diffraction (*.xrdml *.ras *.rasx *.uxd *.brml *.xy *.xye);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
@@ -2815,6 +2815,7 @@ which needs them to share the axis (nm; cm⁻¹; 2θ). <b>IR, Raman, X-ray files
 to low wavenumber (Graph &gt; Axes to change it), with the dips marked when it is in transmittance.
 <br><b>Corrections</b> (on IR, Raman and X-ray tabs): IR as absorbance or %T, a simple ATR correction; removing cosmic-ray
 spikes; background by rubber band, asymmetric least squares or SNIP; stripping Cu Kα₂. They reach Analysis, Map and exports.
+ PerkinElmer: .sp (Spectrum) and its .asc export.
 <br><br><b>Circular dichroism</b>: JASCO .jws files (J-715, J-720, J-815) and their text exports open with a trace per
 channel: CD ticked, HT and absorbance ready to tick. CD readings above the HT limit (Display section) are masked. Peaks are
 marked both ways. Right-click a solvent's spectrum &gt; Use as the blank to subtract it.
@@ -2858,7 +2859,7 @@ def folder_files(d):
     names = os.listdir(d)
     binary = [n for n in names if n.lower().endswith(cary_reader.BINARY)]
     stems = {os.path.splitext(n)[0].lower() for n in binary}
-    csvs = [n for n in names if n.lower().endswith('.csv') and os.path.splitext(n)[0].lower() not in stems]
+    csvs = [n for n in names if n.lower().endswith(cary_reader.TEXT_EXPORTS) and os.path.splitext(n)[0].lower() not in stems]
     return [os.path.join(d, n) for n in sorted(binary + csvs, key=natural_key)]
 
 

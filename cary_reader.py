@@ -31,9 +31,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx', '.jws', '.spc', '.spa', '.dx',
-              '.jdx', '.dpt', '.xrdml', '.ras', '.rasx', '.uxd', '.brml', '.xy', '.xye')   # what the viewer opens
+              '.jdx', '.dpt', '.xrdml', '.ras', '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp', '.asc')   # what the viewer opens
 BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.jws', '.spc', '.spa', '.dx', '.jdx', '.dpt', '.xrdml', '.ras',
-          '.rasx', '.uxd', '.brml', '.xy', '.xye')
+          '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp')
+TEXT_EXPORTS = ('.csv', '.asc')                             # left out of a folder when its instrument file is there
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
 MIN_POINTS = 10                                             # shorter float runs are header values, not a scan

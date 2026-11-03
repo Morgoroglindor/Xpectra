@@ -1,6 +1,7 @@
 """The Origin-style tools: plot details, axes, legend, annotations, Abs + Ex + Em, derivative panel, blanks, dilution,
 math, integrate, batch, worksheet, styles, undo, comparison and rate dialogs, sessions of all of it."""
 import json
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -928,3 +929,68 @@ def test_second_graph_has_its_own_y(app, dsw_file, tmp_path):
     bb = c.panels[0].get_window_extent()
     assert w.panel_at(c, NS(y=(bb.y0 + bb.y1) / 2)) == 0
     w.close()
+
+
+def _pe_sp_bytes(first, last, y, x_label='cm-1', y_label='%T', alias='sample.sp'):
+    import struct
+    def member(bid, body):
+        return struct.pack('<hi', bid, len(body)) + body
+    def text(t):
+        return struct.pack('<HH', 29987, len(t)) + t.encode('latin-1')
+    y = np.asarray(y, '<f8')
+    body = (member(-29838, struct.pack('<H', 29981) + struct.pack('<dd', first, last)) +
+            member(-29835, struct.pack('<Hi', 29995, len(y))) + member(-29833, text(x_label)) + member(-29832, text(y_label)) +
+            member(-29823, text(alias)) + member(-29828, struct.pack('<HI', 29974, y.nbytes) + y.tobytes()))
+    head = b'PEPE2D constant interval DataSet file'.ljust(44, b'\0')
+    return head + struct.pack('<hi', 120, len(body)) + body
+
+
+def test_perkinelmer_sp_and_asc(app, tmp_path):
+    import cary_reader
+    import spectra_viewer
+    y = 60 - 40 * np.exp(-((np.linspace(4000, 400, 1801) - 1700) / 15) ** 2)
+    p = tmp_path / 'KBr_1.sp'
+    p.write_bytes(_pe_sp_bytes(4000, 400, y))
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'ir' and t.name == 'sample' and t.y_label == 'Transmittance (%)' and t.x[0] == 4000 and t.x[-1] == 400
+    assert np.allclose(t.y, y)
+    p.write_bytes(_pe_sp_bytes(800, 200, np.linspace(0, 1, 601), 'nm', 'A'))
+    assert cary_reader.read(str(p)).traces[0].kind == 'absorbance'
+    q = tmp_path / 'KBr_1.asc'
+    q.write_text('PE IR       SPECTRUM    SPECTRUM    ASCII       PEDS        1.60\nheader\n#HDR\n-1\n#GR\nCM-1\n%T\n1\n0\n4000\n-2\n3\n8\n60\n20\n#DATA\n'
+                 '4000.000000\t60.0 \n3998.000000\t55.0 \n3996.000000\t20.0 \n', encoding='latin-1')
+    a = cary_reader.read(str(q)).traces[0]
+    assert a.kind == 'ir' and list(a.y) == [60, 55, 20] and a.y_label == 'Transmittance (%)'
+    other = tmp_path / 'other.asc'
+    other.write_text('1 2\n3 4\n5 6\n', encoding='latin-1')
+    with pytest.raises(ValueError):
+        cary_reader.read(str(other))
+    with pytest.raises(ValueError, match='PerkinElmer'):
+        (tmp_path / 'bad.sp').write_bytes(b'PEPE' + bytes(100))
+        cary_reader.read(str(tmp_path / 'bad.sp'))
+    # a folder: the .sp, not also its .asc export
+    p.write_bytes(_pe_sp_bytes(4000, 400, y))
+    assert [os.path.basename(f) for f in spectra_viewer.folder_files(str(tmp_path))] == ['bad.sp', 'KBr_1.sp', 'other.asc']
+
+
+PE_REAL = 'C:/Users/alexa/Desktop/OS2022DEZ(12)123'
+
+
+@pytest.mark.skipif(not os.path.isdir(PE_REAL), reason='the PerkinElmer folder is not here')
+def test_real_perkinelmer_files_match_their_exports():
+    import glob
+    import cary_reader
+    for sp in glob.glob(PE_REAL + '/*.sp'):
+        a, b = cary_reader.read(sp).traces[0], cary_reader.read(sp[:-3] + '.asc').traces[0]
+        assert a.kind == b.kind == 'ir' and np.allclose(a.x, b.x) and np.allclose(a.y, b.y, atol=1e-5), sp
+
+
+def test_derivative_labels_follow_the_x_axis():
+    import cary_reader
+    import spectra
+    O = spectra.Options
+    for kind, info, want in (('ir', {'Kind': 'ir', 'Y Mode': 'Abs'}, 'd²Abs/dν̃² (cm²)'),
+                             ('xrd', {'Kind': 'xrd', 'Y Mode': 'Intensity (counts)'}, 'd²Intensity/d2θ² (counts °⁻²)'),
+                             ('absorbance', {'Y Mode': 'Abs'}, 'd²Abs/dλ² (nm⁻²)')):
+        t = cary_reader.Trace('t', np.arange(10.0), np.arange(10.0), [], info)
+        assert spectra.y_label(t, O(deriv=2)) == want, kind

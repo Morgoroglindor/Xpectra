@@ -2,6 +2,7 @@
 other_formats.py - infrared, Raman and X-ray diffraction files, as Traces of kind 'ir', 'raman' or 'xrd':
 
     text tables     .csv .txt .dat with a header naming wavenumber, Raman shift or 2-theta; .dpt (IR), .xy .xye (XRD)
+    PerkinElmer     .sp (Spectrum, the binary file) and its .asc export: IR, and UV-vis from a Lambda
     JCAMP-DX        .dx .jdx (infrared, Raman, UV-vis): plain, and the compressed forms (PAC, SQZ, DIF, DUP)
     Thermo          .spc (Galactic / GRAMS, new format), .spa (OMNIC)
     X-ray           .xrdml (PANalytical), .ras .rasx (Rigaku), .uxd .brml (Bruker)
@@ -52,9 +53,11 @@ def read(path):
     ext = os.path.splitext(path)[1].lower()
     fn = {'.dx': read_jcamp, '.jdx': read_jcamp, '.spc': read_spc, '.spa': read_spa, '.xrdml': read_xrdml,
           '.ras': read_ras, '.rasx': read_rasx, '.uxd': read_uxd, '.brml': read_brml, '.xy': read_xy, '.xye': read_xy,
-          '.dpt': read_xy}.get(ext)
+          '.dpt': read_xy, '.sp': read_pe_sp}.get(ext)
     if fn:
         return fn(path)
+    if ext == '.asc':
+        return read_pe_asc(path)
     if ext in ('.csv', '.txt', '.dat'):
         return read_headed(path)
     return None
@@ -147,6 +150,95 @@ def read_xy(path):
         raise ValueError(f'No columns of numbers in {os.path.basename(path)}')
     kind = 'ir' if ir else 'xrd'
     return file_of(path, [trace_of(path, _stem(path), x, y, kind, 'Signal' if ir else 'Intensity (counts)')])
+
+
+# ------------------------------------------------------------------------------------------------ PerkinElmer
+PE_RANGE, PE_DELTA, PE_POINTS, PE_XLABEL, PE_YLABEL, PE_ALIAS, PE_DATA = -29838, -29836, -29835, -29833, -29832, -29823, -29828
+
+
+def _pe_kind(x_label, y_label):
+    """(kind, x mode, y mode) from PerkinElmer's axis labels ('cm-1', '%T'; 'nm', 'A')."""
+    xl, yl = x_label.strip().lower(), y_label.strip()
+    if 'nm' in xl:
+        return 'absorbance', 'Nanometers', 'Abs' if yl.upper() in ('A', 'ABS') else yl or 'Signal'
+    y_mode = {'%T': 'Transmittance (%)', 'T': 'Transmittance', 'A': 'Abs', 'ABS': 'Abs', '%R': 'Reflectance (%)',
+              'KM': 'Kubelka-Munk', 'LOG(1/R)': 'log(1/R)'}.get(yl.upper(), yl or 'Signal')
+    return 'ir', 'Wavenumbers', y_mode
+
+
+def read_pe_sp(path):
+    """PerkinElmer .sp ('PEPE' ... 'DataSet file'): after the 44-byte title, blocks of (id int16, size int32, body); the
+    data set block holds members - x range (2 doubles), point count, axis labels, and the values as doubles. Each member
+    body starts with a 2-byte type code; a string then has its 2-byte length, the values their 4-byte size."""
+    with open(path, 'rb') as fh:
+        b = fh.read()
+    if not b.startswith(b'PEPE') or len(b) < 60:
+        raise ValueError(f'{os.path.basename(path)}: not a PerkinElmer spectrum')
+    members = {}
+
+    def walk(pos, end):
+        while pos + 6 <= end:
+            bid, size = struct.unpack_from('<hi', b, pos)
+            if size < 0 or pos + 6 + size > end:
+                return
+            if bid in (120,):                               # the data set: its members inside
+                walk(pos + 6, pos + 6 + size)
+            elif bid < 0:
+                members.setdefault(bid, b[pos + 6:pos + 6 + size])
+            pos += 6 + size
+    walk(44, len(b))
+
+    def text(bid):
+        body = members.get(bid)
+        if not body or len(body) < 4:
+            return ''
+        n = struct.unpack_from('<H', body, 2)[0]
+        return body[4:4 + n].decode('latin-1', 'replace')
+    try:
+        first, last = struct.unpack_from('<dd', members[PE_RANGE], 2)
+        n = struct.unpack_from('<i', members[PE_POINTS], 2)[0]
+        data = members[PE_DATA]
+        size = struct.unpack_from('<I', data, 2)[0]
+        if not (1 < n <= size // 8 <= (len(data) - 6) // 8):
+            raise ValueError
+        y = np.frombuffer(data, '<f8', n, 6).astype(float)
+    except (KeyError, struct.error, ValueError):
+        raise ValueError(f'{os.path.basename(path)}: a PerkinElmer file this program cannot read (not a single spectrum?)') from None
+    kind, x_mode, y_mode = _pe_kind(text(PE_XLABEL), text(PE_YLABEL))
+    name = os.path.splitext(text(PE_ALIAS))[0] or _stem(path)
+    return file_of(path, [trace_of(path, name, np.linspace(first, last, n), y, kind, y_mode, x_mode,
+                                   {'Instrument': 'PerkinElmer'})])
+
+
+def read_pe_asc(path):
+    """PerkinElmer's ASCII export (.asc, first line 'PE IR' / 'PE UV'): header lines, #GR with x and y units, then #DATA
+    rows of x and y. None when it is another kind of .asc."""
+    with open(path, encoding='latin-1') as fh:
+        lines = fh.read().splitlines()
+    if not lines or not lines[0].startswith('PE '):
+        return None
+    try:
+        gr = lines.index('#GR')
+        start = lines.index('#DATA') + 1
+    except ValueError:
+        raise ValueError(f'{os.path.basename(path)}: a PerkinElmer text file without #GR / #DATA') from None
+    x, y = [], []
+    for line in lines[start:]:
+        cells = line.split()
+        if len(cells) < 2:
+            if x:
+                break
+            continue
+        try:
+            x.append(float(cells[0])); y.append(float(cells[1]))
+        except ValueError:
+            break
+    if len(x) < 2:
+        raise ValueError(f'{os.path.basename(path)}: no data after #DATA')
+    kind, x_mode, y_mode = _pe_kind(lines[gr + 1], lines[gr + 2])
+    t = trace_of(path, _stem(path), x, y, kind, y_mode, x_mode, {'Instrument': 'PerkinElmer'})
+    t.lines = [l for l in lines[:start - 1] if l.strip()]
+    return file_of(path, [t])
 
 
 # ------------------------------------------------------------------------------------------------ JCAMP-DX

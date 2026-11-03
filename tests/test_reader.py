@@ -82,6 +82,14 @@ def test_time_from_name():
     assert spectra.time_from_name('x_controle_escuro_t0_bom.DSW') == 0
     assert spectra.time_from_name('x_t1.5h.DSW') == 90
     assert spectra.time_from_name('Hbt_40_960_AcOEt_23-09.DSW') is None
+    # a number with its unit and no t (this lab's 2026/Novembro names)
+    assert spectra.time_from_name('rx_malonaBeet_pH_10_NH3_10min.DSW') == 10
+    assert spectra.time_from_name('rx_malonaBeet_pH_10_NH3_5min.DSW') == 5
+    assert spectra.time_from_name('rx_malonaBeet_pH_10_NH3_40min1.DSW') == 40
+    assert spectra.time_from_name('rx_malonaBeet_pH_10_NH3_40_min2.DSW') == 40
+    assert spectra.time_from_name('x_2h.DSW') == 120 and spectra.time_from_name('x_30s.DSW') == 0.5
+    assert spectra.time_from_name('x_TFA_5uL_2mL.DSW') is None
+    assert spectra.time_from_name('HBt_agua_50_950_pH_10.DSW') is None
 
 
 def test_kinetics_sorted_by_time(dsw_file):

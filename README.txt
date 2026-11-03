@@ -161,6 +161,7 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.13.1: times in file names without the t: '_10min', '_40min1', '_40_min2', '_2h', '_30s' (spectra._T_UNIT).
   0.13.0: renamed Xpectra (exe Xpectra.exe, settings HKCU\Software\Xpectra copied from SpectraViewer on the first start,
     log %APPDATA%\Xpectra). Tabs by radiation instead of by kind: UV-vis (absorbance, fluorescence, CD), Infrared
     (IR, Raman), X-ray; Show boxes leave kinds out; the + Combine tabs are gone (0.12 sessions open in their radiation tab).

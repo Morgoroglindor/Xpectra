@@ -511,19 +511,23 @@ def lambda_max(x, y, lo=None, hi=None):
 
 # ------------------------------------------------------------------------------------------------ kinetics
 _T_NAME = re.compile(r'(?:^|[_\-\s])t\s*=?\s*(\d+(?:[.,]\d+)?)\s*(min|h|s)?(?=$|[_\-\s.])', re.I)
+# a number with a unit and no t: '_10min', '_40min1' (a replicate number after the unit), '_40_min2', '_1.5h', '_30s'
+_T_UNIT = re.compile(r'(?:^|[_\-\s])(\d+(?:[.,]\d+)?)(?:[_\s]?(min|mins|minutos?|minutes?|hrs?|horas?|hours?|seg|segundos?|'
+                     r'sec|seconds?)|(h|s))(?![a-z])', re.I)
 
 
 def time_from_name(name):
-    """Minutes written in a file name: '..._t30min' -> 30, '..._t1.5h' -> 90, '..._t0_bom' -> 0; None if there is none."""
+    """Minutes written in a file name: '..._t30min' -> 30, '..._t1.5h' -> 90, '..._t0_bom' -> 0, '..._NH3_10min' -> 10,
+    '..._40min1' -> 40; None if there is none."""
     stem = os.path.splitext(os.path.basename(name))[0]
-    m = None
-    for m in _T_NAME.finditer(stem):
-        pass                                                # the last one wins ("..._t2_..._t30min")
-    if m is None:
+    found = [(m.start(), m.group(1), m.group(2)) for m in _T_NAME.finditer(stem)]
+    found += [(m.start(), m.group(1), m.group(2) or m.group(3)) for m in _T_UNIT.finditer(stem)]
+    if not found:
         return None
-    v = float(m.group(1).replace(',', '.'))
-    unit = (m.group(2) or 'min').lower()
-    return v * 60 if unit == 'h' else v / 60 if unit == 's' else v
+    _at, v, unit = max(found)                               # the last one wins ("..._t2_..._t30min")
+    v = float(v.replace(',', '.'))
+    unit = (unit or 'min').lower()
+    return v * 60 if unit[0] == 'h' else v / 60 if unit[0] == 's' else v
 
 
 _T_SCAN = re.compile(r'_(\d+(?:[.,]\d+)?)$')

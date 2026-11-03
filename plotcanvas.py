@@ -41,6 +41,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.on_release = None                              #   an annotation); on_release(panel, event) when let go
         self.on_drag = None                                 # on_drag(event): the mouse moving while something is taken
         self.on_pre_click = None                            # on_pre_click(panel, x, y) -> True: the click is used up
+        self.side = False                                   # the panels side by side (layout)
+        self.on_wheel = None                                # on_wheel(panel, event) -> True: used, no zoom
         self.on_dblclick = None                             # on_dblclick(panel, event) -> True: used, no zoom reset
         self.on_outer_dblclick = None                       # on_outer_dblclick(event): double-click outside the plot box
         self._press = None                                  # (button, panel index, x px, y px, xdata, ydata, xlim, ylim)
@@ -66,18 +68,21 @@ class PlotCanvas(FigureCanvasQTAgg):
         else:
             self.twins[self.panels[0]] = value
 
-    def layout(self, n, heights=None):
-        """Clear the figure and make n panels on a shared x axis (top to bottom); returns them. A different number of
-        panels than before starts with automatic limits (the zoom is per panel)."""
-        if n != len(self.panels):
+    def layout(self, n, heights=None, side=False):
+        """Clear the figure and make n panels on a shared x axis (top to bottom; side: left to right, heights then
+        being their widths); returns them. A different number or arrangement of panels than before starts with
+        automatic limits (the zoom is per panel)."""
+        if n != len(self.panels) or side != self.side:
             self.view = None
         self.fig.clear()
         self.twins = {}
-        gs = self.fig.add_gridspec(n, 1, height_ratios=heights or [1] * n)
+        self.side = side
+        gs = (self.fig.add_gridspec(1, n, width_ratios=heights or [1] * n) if side else
+              self.fig.add_gridspec(n, 1, height_ratios=heights or [1] * n))
         self.panels = []
         for i in range(n):
-            ax = self.fig.add_subplot(gs[i, 0], sharex=self.panels[0] if self.panels else None)
-            if i < n - 1:
+            ax = self.fig.add_subplot(gs[0, i] if side else gs[i, 0], sharex=self.panels[0] if self.panels else None)
+            if i < n - 1 and not side:
                 ax.tick_params(labelbottom=False)
             self.panels.append(ax)
         return self.panels
@@ -242,6 +247,8 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _wheel(self, e):
         i = self._in(e)
         if i is None:
+            return
+        if self.on_wheel and self.on_wheel(i, e):
             return
         ax = self.panels[i]
         f = 0.8 if e.button == 'up' else 1.25

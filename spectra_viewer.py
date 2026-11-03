@@ -144,6 +144,8 @@ class WavelengthTable(QtWidgets.QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.table.setToolTip('One row per wavelength: type λ, and ε if you want the concentration (As concentration).\n'
+                              'ε typed at one wavelength gives the others (in grey) from the first spectrum:\n'
+                              'ε(λ) = ε(λ typed) · A(λ) / A(λ typed). Type over a grey one to use your own.\n'
                               'Add rows here, with "Use in analysis" under the spectra, or the buttons below.')
         self.table.setMinimumHeight(120); self.table.setMaximumHeight(210)
         self.table.itemChanged.connect(self._changed)
@@ -175,8 +177,37 @@ class WavelengthTable(QtWidgets.QWidget):
             if wl is None or wl in seen:
                 continue
             seen.add(wl)
-            out.append((wl, self._num(it_e.text()) if it_e and it_e.text().strip() else None))
+            typed = it_e is not None and it_e.text().strip() and not it_e.data(self.DERIVED)
+            out.append((wl, self._num(it_e.text()) if typed else None))
         return out
+
+    DERIVED = QtCore.Qt.ItemDataRole.UserRole + 1           # an ε worked out from another (set_derived), not typed
+
+    def set_derived(self, eps, note=''):
+        """Show the ε worked out for the rows without a typed one (eps: {λ: ε}), in grey; the others empty."""
+        self._quiet = True
+        try:
+            for i in range(self.table.rowCount()):
+                it_w, it_e = self.table.item(i, 0), self.table.item(i, 1)
+                if it_e is None:
+                    it_e = QtWidgets.QTableWidgetItem(''); self.table.setItem(i, 1, it_e)
+                if it_e.text().strip() and not it_e.data(self.DERIVED):
+                    continue                                # typed: kept
+                v = eps.get(self._num(it_w.text()) if it_w else None)
+                it_e.setText('' if v is None else f'{v:.0f}' if abs(v) >= 100 else f'{v:.3g}')
+                it_e.setData(self.DERIVED, v is not None)
+                it_e.setForeground(QtGui.QBrush(QtGui.QColor(theme.T['muted'])) if v is not None else QtGui.QBrush())
+                f = it_e.font(); f.setItalic(v is not None); it_e.setFont(f)
+                it_e.setToolTip(note if v is not None else '')
+        finally:
+            self._quiet = False
+
+    def derived_at(self, wl):
+        for i in range(self.table.rowCount()):
+            it_w, it_e = self.table.item(i, 0), self.table.item(i, 1)
+            if it_w and it_e and it_e.data(self.DERIVED) and self._num(it_w.text()) == wl:
+                return self._num(it_e.text())
+        return None
 
     def wavelengths(self):
         return [wl for wl, _e in self.rows()]
@@ -210,8 +241,13 @@ class WavelengthTable(QtWidgets.QWidget):
                 self.table.removeRow(i)
         self.editingFinished.emit()
 
-    def _changed(self, *_):
+    def _changed(self, item=None):
         if not self._quiet:
+            if item is not None and item.column() == 1 and item.data(self.DERIVED):   # typed over a worked-out ε
+                self._quiet = True
+                item.setData(self.DERIVED, False); item.setForeground(QtGui.QBrush())
+                f = item.font(); f.setItalic(False); item.setFont(f); item.setToolTip('')
+                self._quiet = False
             self.editingFinished.emit()
 
     def clear(self):
@@ -278,6 +314,22 @@ class CommaFormatter(ticker.ScalarFormatter):
         return super().get_offset().replace('.', ',')
 
 
+def fit_legend(c, ax, leg, size, smallest=5.0):
+    """A legend larger than its graph (many spectra, long names, panels side by side): its text smaller until it fits,
+    down to `smallest` pt; size (the Legend size) is the largest it gets."""
+    try:
+        r = c.fig.canvas.get_renderer()
+        box, lb = ax.get_window_extent(r), leg.get_window_extent(r)
+    except Exception:                                       # (no renderer yet)
+        return
+    if lb.width <= 0 or lb.height <= 0:
+        return
+    f = min(1.0, 0.9 * box.width / lb.width, 0.9 * box.height / lb.height)
+    if f < 1:
+        for t in leg.get_texts():
+            t.set_fontsize(max(smallest, size * f))
+
+
 def text_axes(c, st):
     """Text & axes on a drawn canvas: font and sizes of everything, frame, tick direction, minor ticks, grid and the
     decimal comma (st: MainWindow.text_style())."""
@@ -306,6 +358,7 @@ def text_axes(c, st):
             if leg is not None:
                 for t in leg.get_texts():
                     t.set_fontsize(st['legend'])
+                fit_legend(c, ax, leg, st['legend'])
         open_ = st['frame'] == 'open'
         ax.spines['top'].set_visible(not open_)
         ax.spines['right'].set_visible(not open_ and twin is None)
@@ -681,8 +734,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                                  'scatter): too little light reaches it, so the signal is noise or an artefact. Check the\n'
                                  "limit in your instrument's manual; tick the file's HT channel to see it.")
         self.ht_limit.valueChanged.connect(lambda *_: self.redraw())
-        self.d2_panel = QtWidgets.QCheckBox('2nd derivative panel below')
-        self.d2_panel.setToolTip('The 2nd derivative of the same spectra under them (Savitzky-Golay, the window and order\n'
+        self.d2_panel = QtWidgets.QCheckBox('2nd derivative panel beside')
+        self.d2_panel.setToolTip('The 2nd derivative of the same spectra beside them (Savitzky-Golay, the window and order\n'
                                  'of Smoothing & derivative), on the same wavelength axis')
         self.d2_panel.toggled.connect(lambda *_: self.redraw())
         self.sm_method = QtWidgets.QComboBox()
@@ -807,13 +860,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             return w_
         sections = (
             ('Display', True, [('Display', self.mode), ('Stack spacing', self.offset), ('Layout', self.layout_mode),
-                               ('', self.legend_on), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('', self.d2_panel)]),
+                               ('', self._legend_row()), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('', self.d2_panel)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
             ('Corrections', True, [('IR y', self.ir_y), ('', self.atr_on), ('', self.spikes_on),
                                    ('Background', self.bg_mode), ('Width', self.bg_width), ('', self.ka2_on)]),
             ('Text & axes', True, [('Title', self.plot_title), ('', b_legend), ('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
-                                   ('Axis titles', self.font_label), ('Legend', self.font_legend),
+                                   ('Axis titles', self.font_label),
                                    ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
                                    ('Grid', self.grid_mode), ('', self.comma)]),
             ('Peaks', False, [('', self.peaks_on), ('Prominence', self.prom_pct),
@@ -950,6 +1003,14 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         b_pk.clicked.connect(self._lambda_max_to_kinetics)
         self.k_win = spin(0, 50, 0, 1, 1, ' nm', 88); self.k_win.valueChanged.connect(lambda *_: self.redraw())
         self.k_win.setToolTip('0 = the value at each wavelength; otherwise the mean over this width around it')
+        self.k_signal = QtWidgets.QComboBox()
+        for d_, t_ in ((-1, 'the spectra as shown'), (0, 'the spectra (no derivative)'), (1, 'the 1st derivative'),
+                       (2, 'the 2nd derivative')):
+            self.k_signal.addItem(t_, d_)
+        self.k_signal.setToolTip('The values plotted and fitted: the spectra as the Spectra tab shows them, or their\n'
+                                 '1st or 2nd derivative (Savitzky-Golay, with the smoothing settings of the Spectra tab)\n'
+                                 'at each wavelength - a band that overlaps another is often clearer in the 2nd derivative')
+        self.k_signal.currentIndexChanged.connect(lambda *_: self.redraw())
         # x
         self.k_var = VariablePicker('')
         self.k_lo = QtWidgets.QLineEdit(); self.k_hi = QtWidgets.QLineEdit()
@@ -1007,7 +1068,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         b_inc = QtWidgets.QPushButton('Include all the points')
         b_inc.clicked.connect(self.include_all_points)
         sections = (
-            ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win)]),
+            ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win),
+                                    ('Values from', self.k_signal)]),
             ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
             ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
             ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_band)]),
@@ -1438,6 +1500,21 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.details.setPlainText('\n'.join(head + obj.lines))
 
     # ------------------------------------------------------------------------------------------ options
+    def _legend_row(self):
+        """Legend on / off with the size of its text (also: right-click the plot, or the mouse wheel over the legend)."""
+        w = QtWidgets.QWidget(); h = QtWidgets.QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
+        self.legend_on.setToolTip('Show the legend (Spectra and Analysis). Right-click the plot to hide it too;\n'
+                                  'the mouse wheel over the legend makes its text larger or smaller.')
+        h.addWidget(self.legend_on); h.addWidget(QtWidgets.QLabel(i18n.tr('size'))); h.addWidget(self.font_legend)
+        h.addStretch(1)
+        return w
+
+    def kin_options(self):
+        """The processing for the Analysis tab: that of the Spectra tab, with the derivative chosen in Values from."""
+        o = self.options()
+        d = self.k_signal.currentData()
+        return o if d is None or d < 0 else spectra.Options(**{**o.__dict__, 'deriv': d})
+
     def options(self):
         return spectra.Options(smooth_method=self.sm_method.currentData(), window=self.sm_window.value(),
                                poly=self.sm_poly.value(), sigma=self.sm_sigma.value(), deriv=self.deriv.currentIndex(),
@@ -1652,7 +1729,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             where = [(ax, g) for ax, g in zip(axes, groups)]
         else:
             d2 = self.d2_panel.isChecked() and traces and (len(groups) == 1 or opts.normalize) and not opts.deriv
-            ax = c.layout(2, heights=[3, 2])[0] if d2 else c.layout(1)[0]
+            ax = c.layout(2, side=True)[0] if d2 else c.layout(1)[0]
             where = [(ax if i == 0 or opts.normalize else c.twin(ax), g) for i, g in enumerate(groups)]
         rows = []
         lo, hi = sorted((self.peak_lo.value(), self.peak_hi.value()))
@@ -1662,7 +1739,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             rows += self._draw_group(ax, group, opts, lo, hi, len(traces) <= MAX_PEAK_LABELS)
         has_d2 = keys == [None] and not (len(groups) > 1 and own_panels) \
             and self.d2_panel.isChecked() and bool(traces) and (len(groups) == 1 or opts.normalize) and not opts.deriv
-        if has_d2:                                          # the same spectra, 2nd derivative, under them
+        if has_d2:                                          # the same spectra, 2nd derivative, beside them
             o2 = spectra.Options(**{**opts.__dict__, 'deriv': 2, 'normalize': False})
             self._draw_group(c.panels[1], groups[0][2], o2, lo, hi, False)
         order = {id(t): i for i, t in enumerate(traces)}     # list order (traces compare by value: use identity)
@@ -1681,6 +1758,9 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                 if self.cursor_wl is not None and not self.paper():
                     ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
             panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 and keys == [None] else traces[0].x_label)
+            if c.side:                                      # side by side: each its own x title
+                for ax in panels[:-1]:
+                    ax.set_xlabel(panels[-1].get_xlabel())
             if len(panels) == 1 and len(groups) > 1 and keys == [None]:   # one plot: the axes say what they hold
                 if opts.normalize:
                     panels[0].set_ylabel('Normalised (each to its maximum)')
@@ -1714,9 +1794,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         if self.paper() and has_d2 and panels[1].yaxis_inverted() is False:   # (bands up, as in the paper)
             panels[1].invert_yaxis()
         if traces:
-            set_aspect(c, self.plot_aspect())
-            if has_d2 and self.plot_aspect():
-                panels[1].set_box_aspect(self.plot_aspect() * 2 / 3)   # (its share of the height: same width)
+            set_aspect(c, None if c.side else self.plot_aspect())   # side by side: the two fill the area together
             self.finish_plot(c, 'spectra')
             text_axes(c, self.text_style())
         c.draw_idle()
@@ -2197,12 +2275,31 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
     def kinetics_rows(self, traces):
         """The rows of the Kinetics tab: spectra with x inside the interval (without an x: kept, listed last)."""
         source, key = self.k_var.state()
-        rows = spectra.kinetics(traces, self.kinetics_wavelengths(), self.options(), source, self.k_win.value(), key)
+        rows = spectra.kinetics(traces, self.kinetics_wavelengths(), self.kin_options(), source, self.k_win.value(), key)
         f = self._time_factor(traces)
         if f != 1:
             rows = [(r[0], None if r[1] is None else r[1] * f, *r[2:]) for r in rows]
         lo, hi = self.k_interval()
         return [r for r in rows if r[1] is None or ((lo is None or r[1] >= lo) and (hi is None or r[1] <= hi))]
+
+    def _derive_eps(self, wls, timed):
+        """ε at the wavelengths without a typed one, from the first typed ε and the first spectrum (the earliest; at the
+        start of a reaction, only what was put in): ε(λ) = ε(λ₀) · A(λ) / A(λ₀). Shown in the table; {λ: ε}."""
+        out, note = {}, ''
+        typed = [(j, wl, self.k_wls.eps_at(wl)) for j, wl in enumerate(wls) if self.k_wls.eps_at(wl)]
+        first = min(timed, key=lambda r: r[1]) if timed else None
+        if typed and first is not None and self.kin_options().deriv == 0:
+            j0, wl0, e0 = typed[0]
+            a0 = first[2][j0]
+            if a0 and np.isfinite(a0) and abs(a0) > 1e-6:
+                for j, wl in enumerate(wls):
+                    a = first[2][j]
+                    if not self.k_wls.eps_at(wl) and a is not None and np.isfinite(a):
+                        out[wl] = e0 * a / a0
+                note = (f'Worked out: ε({wl0:g}) = {e0:g} typed, times A(λ) / A({wl0:g}) of the first spectrum, '
+                        f'{first[0].file_name} ({first[1]:g}). Type over it to use your own.')
+        self.k_wls.set_derived(out, note)
+        return out
 
     def draw_kinetics(self, traces, canvas=None):
         c = canvas or self.kin_plot
@@ -2214,12 +2311,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         wls = self.kinetics_wavelengths()
         rows = self.kinetics_rows(traces) if wls else []
         timed = [r for r in rows if r[1] is not None]
-        units = list(dict.fromkeys(spectra.y_label(t, self.options()) for t in traces)) or ['Abs']
+        units = list(dict.fromkeys(spectra.y_label(t, self.kin_options()) for t in traces)) or ['Abs']
         ylab = ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
         if self.k_conc.isChecked() and not self.k_norm.isChecked():
             ylab = 'Concentration (µM)'
         xlab = self.k_xlabel(traces) if traces or not cols else 'Time (min)'
         groups = list(dict.fromkeys(r[3] for r in timed))
+        derived = self._derive_eps(wls, timed)
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
         no_eps = []
         for name in groups:
@@ -2230,7 +2328,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                 if self.k_norm.isChecked() and len(a) and a[0] != 0 and a[0] == a[0]:
                     a = a / a[0]
                 elif self.k_conc.isChecked():               # Beer-Lambert: µM, with this wavelength's ε
-                    eps = self.k_wls.eps_at(wl)
+                    eps = self.k_wls.eps_at(wl) or derived.get(wl)
                     if not eps:
                         no_eps.append(f'{wl:g}')
                         continue
@@ -2307,7 +2405,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             ax.set_xticks([]); ax.set_yticks([])
         c.style(); c.apply_view()
         if self.paper() and (timed or cols):
-            paper_axes(c, invert=self.options().deriv == 2)
+            paper_axes(c, invert=self.kin_options().deriv == 2)
         if (timed or cols) and ax_res is None:              # with residuals under it: the two fill the area together
             set_aspect(c, self.kin_aspect())
         if timed or cols:
@@ -2418,7 +2516,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         each value under its own heading."""
         wls = wls if rows else []                           # no spectra: no empty absorbance columns
         header = ['Series', 'File', 'Spectrum', 'Collected', self.k_xlabel(self.all_traces())] + [
-            f'A {w:g} {spectra.x_unit(self.all_traces()[0]) if self.all_traces() else "nm"}' for w in wls] + [
+            f'{("A", "dA", "d²A")[self.kin_options().deriv]} {w:g} '
+            f'{spectra.x_unit(self.all_traces()[0]) if self.all_traces() else "nm"}' for w in wls] + [
             self.column_name(c, cols) for c in cols]
         out = [[ser or '', t.file_name, t.name, '' if t.collected is None else f'{t.collected:%Y-%m-%d %H:%M:%S}', tm,
                 *vals, *[None] * len(cols)] for t, tm, vals, ser in rows]
@@ -2640,7 +2739,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
+                'k_win', 'k_signal', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
                 'col_map', 'col_rev', 'line_w', 'ht_limit', 'ir_y', 'atr_on', 'spikes_on', 'bg_mode', 'bg_width', 'ka2_on', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
@@ -2799,10 +2898,13 @@ fill, legend name. <b>Styles</b> (Text &amp; axes): a saved look, applied with o
 "Calculated" entry - export it to keep it, sessions do not save it); Dilution correction (A × (V₀ + v) / V₀).
 <b>Blank</b>: right-click a spectrum &gt; Use as the blank of the ticked spectra: subtracted everywhere (plots, Analysis,
 map, exports). <b>Layout</b> "Abs + Ex + Em": normalised on one plot, excitation (Scan mode of the Eclipse) a grey fill;
-"2nd derivative panel below" under the spectra.
+"2nd derivative panel beside" next to the spectra.
 <br><br><b>Baseline: Anchor points</b> (Baseline &amp; subtract): type wavelengths, or tick "Click the plot" and click
 them; the baseline runs through the spectrum's value at each, by straight lines or a smooth curve (triangles on the axis
-mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back).
+mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back); Display &gt; Legend and its size,
+right-click the plot to hide it, or the mouse wheel over it for larger / smaller text (a legend too big for its graph
+shrinks to fit). <b>Analysis</b>: Values from takes the spectra or their 1st / 2nd derivative; an ε typed at one
+wavelength gives the others (grey) from the first spectrum, ε(λ) = ε(λ₀)·A(λ)/A(λ₀) - type over one to use your own.
 <br><br><b>The y axis of each graph</b>: with two graphs, the Y slider on the left moves the top one and the one on the right the
 bottom one (with more, the right one the last, and a list chooses for the left one); double-click to the left of a graph (its numbers or title) for its y title, limits, ticks and scale.
 <br><br><b>Title and legend</b> (Text &amp; axes): type a title; Edit legend…, or double-click the legend, renames its entries;

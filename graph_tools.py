@@ -1258,6 +1258,7 @@ class GraphTools:
                                                        or self._point_click(key, i, x, y))
             c.on_drag = lambda e, c=c: self._drag_legend(c, e)
             c.on_dblclick = lambda i, e, c=c, key=key: self._edit_at(key, c, i, e)
+            c.on_wheel = lambda i, e, c=c: self._legend_wheel(c, e)
             c.on_outer_dblclick = lambda e, c=c, key=key: self.open_axes(key, c, self.panel_at(c, e))
 
     def _current(self):
@@ -1265,6 +1266,15 @@ class GraphTools:
         if i == 1:
             return 'kinetics', self.kin_plot
         return 'spectra', self.spec_plot
+
+    def _legend_wheel(self, c, e):
+        """The mouse wheel over a legend: its text larger or smaller (elsewhere the wheel zooms)."""
+        for ax in c.panels + list(c.twins.values()):
+            leg = ax.get_legend()
+            if leg is not None and leg.get_visible() and leg.get_window_extent().contains(e.x, e.y):
+                self.font_legend.setValue(self.font_legend.value() + (0.5 if e.button == 'up' else -0.5))
+                return True
+        return False
 
     def _plot_menu(self, key, c, panel, x, y):
         m = QtWidgets.QMenu(self)
@@ -1289,6 +1299,11 @@ class GraphTools:
         m.addSeparator()
         m.addAction('Axes and titles…', lambda: self.open_axes(key, c, panel))
         m.addAction('Legend…', lambda: self.open_legend(key, c))
+        on = self.legend_on.isChecked()
+        m.addAction('Hide the legend' if on else 'Show the legend', lambda: self.legend_on.setChecked(not on))
+        if on:
+            m.addAction('Legend text larger', lambda: self.font_legend.setValue(self.font_legend.value() + 1))
+            m.addAction('Legend text smaller', lambda: self.font_legend.setValue(self.font_legend.value() - 1))
         m.addAction('Copy the graph', lambda: self.copy_graph(c))
         m.exec(QtGui.QCursor.pos())
 
@@ -1454,7 +1469,8 @@ class GraphTools:
         o = self.axis_opts[key]
         last, first = c.panels[-1], c.panels[0]
         if o.get('x'):
-            last.set_xlabel(o['x'])
+            for ax in c.panels if getattr(c, 'side', False) else [last]:
+                ax.set_xlabel(o['x'])
         if o.get('title'):
             first.set_title(o['title'])
         for i, ax in enumerate(c.panels):
@@ -1533,10 +1549,13 @@ class GraphTools:
     @staticmethod
     def panel_at(c, e):
         """The graph level with a click outside the plot boxes (on a y axis's numbers or title)."""
+        side = getattr(c, 'side', False)
         for i, ax in enumerate(c.panels):
             bb = ax.get_window_extent()
-            if bb.y0 <= e.y <= bb.y1:
+            if (bb.x0 <= e.x <= bb.x1) if side else (bb.y0 <= e.y <= bb.y1):
                 return i
+        if side:                                            # left of the first box, or between two: the next one
+            return next((i for i, ax in enumerate(c.panels) if e.x < ax.get_window_extent().x0), len(c.panels) - 1)
         return 0
 
     def open_axes(self, key=None, c=None, panel=0):

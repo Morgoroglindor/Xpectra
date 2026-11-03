@@ -161,6 +161,10 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.14.0: 2nd-derivative panel beside the spectra (PlotCanvas.layout(side=True); panel_at by x); legend: on / off
+    and size in Display, right-click Hide / larger / smaller, wheel over it (on_wheel), fit_legend shrinks one too big;
+    Analysis 'Values from' (k_signal, kin_options: the spectra or their derivatives); ε worked out at the other
+    wavelengths from the first typed one and the first spectrum (WavelengthTable.set_derived, _derive_eps).
   0.13.1: times in file names without the t: '_10min', '_40min1', '_40_min2', '_2h', '_30s' (spectra._T_UNIT).
   0.13.0: renamed Xpectra (exe Xpectra.exe, settings HKCU\Software\Xpectra copied from SpectraViewer on the first start,
     log %APPDATA%\Xpectra). Tabs by radiation instead of by kind: UV-vis (absorbance, fluorescence, CD), Infrared

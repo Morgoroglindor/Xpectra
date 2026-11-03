@@ -105,7 +105,60 @@ def test_abs_ex_em_overlay_and_derivative_panel(app, dsw_file, fbsw_file):
     w.d2_panel.setChecked(True); w.redraw_now()
     c = w.spec_plot
     assert len(c.panels) == 2 and 'd²' in c.panels[1].get_ylabel() and c.panels[1].get_legend() is None
-    assert c.panels[1].get_box_aspect() == pytest.approx(0.81 * 2 / 3)
+    assert c.side and c.panels[1].get_box_aspect() is None                     # beside the spectra, filling the area
+    c.draw()
+    a, b = (p_.get_window_extent() for p_ in c.panels)
+    assert b.x0 > a.x1 and abs(a.y0 - b.y0) < 2                                  # side by side, level
+    assert c.panels[0].get_xlabel() == c.panels[1].get_xlabel() != ''
+    from types import SimpleNamespace as NS
+    assert w.panel_at(c, NS(x=b.x0 - 5, y=b.y0)) == 1 and w.panel_at(c, NS(x=a.x0 - 5, y=a.y0)) == 0
+    w.close()
+
+
+def test_legend_hide_and_size(app, dsw_file, monkeypatch):
+    import spectra_viewer
+    from types import SimpleNamespace as NS
+    x, y = spectrum(peak=450, height=0.9)
+    w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')])])
+    w.redraw_now()
+    c = w.spec_plot
+    assert w.legend_on.isVisibleTo(w.legend_on.parent()) and w.font_legend.parent() is w.legend_on.parent()  # one row
+    size = w.font_legend.value()
+    c.draw(); bb = c.ax.get_legend().get_window_extent()
+    e = NS(x=(bb.x0 + bb.x1) / 2, y=(bb.y0 + bb.y1) / 2, button='up')
+    assert w._legend_wheel(c, e) and w.font_legend.value() == size + 0.5        # the wheel over the legend: its size
+    w.redraw_now()
+    assert c.ax.get_legend().get_texts()[0].get_fontsize() == pytest.approx(size + 0.5)
+    assert not w._legend_wheel(c, NS(x=bb.x0 - 200, y=bb.y0 - 200, button='up'))   # elsewhere: the zoom
+    from PyQt6 import QtWidgets
+    seen = []
+    monkeypatch.setattr(QtWidgets.QMenu, 'exec', lambda m, *a: seen.extend(x_.text() for x_ in m.actions()))
+    w._plot_menu('spectra', c, 0, 450.0, 0.5)
+    assert 'Hide the legend' in seen and 'Legend text larger' in seen
+    w.legend_on.setChecked(False); w.redraw_now()
+    assert c.ax.get_legend() is None
+    w.close()
+
+
+def test_analysis_values_from_the_derivative(app, dsw_file, tmp_path):
+    import spectra
+    import spectra_viewer
+    x = np.arange(300, 701, 1.0)
+    files = []
+    for k, t in enumerate((0, 10, 20)):
+        y = (0.9 - 0.3 * k) * np.exp(-((x - 500) / 30) ** 2) + 0.2 * np.exp(-((x - 430) / 60) ** 2)
+        files.append(dsw_file(f'r_{t}min.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]))
+    w = spectra_viewer.MainWindow(files)
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[500, None]]); w.redraw_now()
+    plain = [r[2][0] for r in w.kinetics_rows(w.all_traces())]
+    w.k_signal.setCurrentIndex(w.k_signal.findData(2)); w.redraw_now()
+    rows = w.kinetics_rows(w.all_traces())
+    d2 = [r[2][0] for r in rows]
+    assert [r[1] for r in rows] == [0, 10, 20]
+    assert all(v < 0 for v in d2) and d2[0] < d2[1] < d2[2]                    # a band: a minimum, shrinking with it
+    assert plain[0] > plain[1] > plain[2] and d2 != plain
+    assert 'd²' in w.kin_plot.ax.get_ylabel() and 'd²A 500 nm' in w.kinetics_table(rows, [500], [])[0]
+    assert w.options().deriv == 0                                              # the Spectra tab stays as it was
     w.close()
 
 
@@ -998,3 +1051,23 @@ def test_derivative_labels_follow_the_x_axis():
                              ('absorbance', {'Y Mode': 'Abs'}, 'd²Abs/dλ² (nm⁻²)')):
         t = cary_reader.Trace('t', np.arange(10.0), np.arange(10.0), [], info)
         assert spectra.y_label(t, O(deriv=2)) == want, kind
+
+
+def test_epsilon_at_one_wavelength_gives_the_others(app, dsw_file):
+    import spectra_viewer
+    x = np.arange(300, 701, 1.0)
+    files = []
+    for k, t in enumerate((0, 10, 20)):
+        y = (1.0 - 0.3 * k) * (0.8 * np.exp(-((x - 500) / 30) ** 2) + 0.4 * np.exp(-((x - 420) / 30) ** 2))
+        files.append(dsw_file(f'r_{t}min.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]))
+    w = spectra_viewer.MainWindow(files)
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[500, 58000], [420, None]]); w.k_conc.setChecked(True); w.redraw_now()
+    e420 = w.k_wls.derived_at(420)
+    assert e420 == pytest.approx(58000 * 0.4 / 0.8, rel=0.02)                   # from A(420)/A(500) of the first spectrum
+    assert w.k_wls.value() == [[500, 58000], [420, None]]                       # (worked out, so not saved as typed)
+    lines = {ln.get_label(): ln.get_ydata() for ln in w.kin_plot.ax.lines}
+    assert np.allclose(lines['420 nm'], lines['500 nm'], rtol=0.02)              # one concentration at both
+    # typing over it: that ε is used
+    it = w.k_wls.table.item(1, 1); it.setText('10000'); w.redraw_now()
+    assert w.k_wls.value() == [[500, 58000], [420, 10000]] and w.k_wls.derived_at(420) is None
+    w.close()

@@ -141,10 +141,14 @@ def test_paper_style_time_unit_and_epsilon_presets(app, dsw_file):
     assert w.kin_plot.panels[-1].get_xlabel() == 'Time (h)'
     fit_line = [ln for ln in w.kin_plot.ax.lines if ln.get_linestyle() == '-']
     assert fit_line and fit_line[0].get_color() == spectra_viewer.PAPER_FIT
-    # several wavelengths, each with its own ε; one without ε is left out of the concentration plot
+    # several wavelengths, each with its own ε; one without ε gets it from the typed one and the first spectrum
     w.k_wls.setValue([[450, 58000], [550, None]]); w.k_conc.setChecked(True); w.redraw_now()
     assert w.kinetics_wavelengths() == [450, 550] and w.k_wls.eps_at(450) == 58000
-    assert [lab for lab, _r in w._kin_fits] == ['450 nm'] and '550' in w.k_note.text()
+    assert [lab for lab, _r in w._kin_fits] == ['450 nm', '550 nm'] and w.k_wls.derived_at(550)
+    # with no ε at all, they are left out of the concentration plot
+    w.k_wls.setValue([[450, None], [550, None]]); w.redraw_now()
+    assert w._kin_fits == [] and '450' in w.k_note.text() and '550' in w.k_note.text()
+    w.k_wls.setValue([[450, 58000], [550, None]]); w.redraw_now()
     w.k_wls.table.item(1, 1).setText('27000'); w.redraw_now()
     assert [lab for lab, _r in w._kin_fits] == ['450 nm', '550 nm']
     w.k_aspect.setCurrentIndex(w.k_aspect.findData('fill'))

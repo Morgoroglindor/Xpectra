@@ -102,7 +102,7 @@ def state(win, path):
     mt = win.map_tab
     ref = getattr(win, 'ref_trace', None)
     return {
-        'format': FORMAT, 'app': 'Spectra viewer',
+        'format': FORMAT, 'app': 'Xpectra',
         'files': files, 'ticked': ticked, 'colours': colours, 'curves': curves, 'factors': factors, 'blanks': blanks,
         'axis_opts': win.axis_opts, 'legend_names': win.legend_names, 'annotations': win.annots,
         'series_colors': win.series_colors, 'excluded': win.k_excluded, 'inner_filter': inner,
@@ -128,7 +128,7 @@ def load(win, path):
     with open(path, encoding='utf-8') as fh:
         d = json.load(fh)
     if not isinstance(d, dict) or 'files' not in d:
-        raise ValueError('not a Spectra viewer session')
+        raise ValueError('not an Xpectra session')
     here = os.path.dirname(os.path.abspath(path))
     win.close_all()
     for n, v in d.get('options', {}).items():
@@ -150,6 +150,8 @@ def load(win, path):
         else:
             missing.append(f.get('path', ''))
     win.open_paths([p for _k, p in found])
+    if 'k_wls' in d.get('options', {}):                     # (opening the files switched tabs, which clears them)
+        set_value(win.k_wls, d['options']['k_wls'])
     by_path = {os.path.normcase(os.path.abspath(f.path)): i for i, f in enumerate(win.files)}
     for k, p in found:
         i = by_path.get(os.path.normcase(os.path.abspath(p)))

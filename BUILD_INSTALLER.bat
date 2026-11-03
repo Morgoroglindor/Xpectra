@@ -1,17 +1,17 @@
 @echo off
 rem ==========================================================================================
-rem  Builds SpectraViewer_Setup.exe, a normal Windows installer for the Spectra viewer.
+rem  Builds Xpectra_Setup.exe, a normal Windows installer for Xpectra.
 rem  Double-click this file. It checks for Python and Inno Setup and installs them if missing.
 rem  Needs an internet connection the first time; takes about 10-20 minutes.
-rem  Result: installer_output\SpectraViewer_Setup.exe  (the people who use the programs need neither
-rem  Python nor this folder: they just run SpectraViewer_Setup.exe)
+rem  Result: installer_output\Xpectra_Setup.exe  (the people who use the programs need neither
+rem  Python nor this folder: they just run Xpectra_Setup.exe)
 rem ==========================================================================================
 setlocal EnableExtensions
-title Building the Spectra viewer installer
+title Building Xpectra installer
 cd /d "%~dp0"
 echo.
 echo  ============================================================
-echo   Spectra viewer : installer builder
+echo   Xpectra : installer builder
 echo  ============================================================
 echo.
 
@@ -43,12 +43,12 @@ echo       version %APPVER%
 
 rem ---------------------------------------------------------------- 3. programs
 echo [3/5] Building the programs (this is the slow step) ...
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name SpectraViewer --icon spectraviewer.ico --paths . ^
-  --add-data "spectraviewer.ico;." --hidden-import theme --hidden-import icons ^
+python -m PyInstaller --noconfirm --clean --windowed --onedir --name Xpectra --icon xpectra.ico --paths . ^
+  --add-data "xpectra.ico;." --hidden-import theme --hidden-import icons ^
   --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide2 --exclude-module PySide6 ^
   --exclude-module IPython --exclude-module ipywidgets --exclude-module notebook --exclude-module pytest ^
   spectra_viewer.py || goto :fail
-if not exist "dist\SpectraViewer\SpectraViewer.exe" goto :fail
+if not exist "dist\Xpectra\Xpectra.exe" goto :fail
 
 rem ---------------------------------------------------------------- 4. Inno Setup (makes the installer)
 call :findiscc
@@ -72,10 +72,10 @@ if errorlevel 1 (
     echo Retrying without the Portuguese language file ...
     "%ISCC%" /DAppVersion=%APPVER% /DNOPT installer.iss || goto :fail
 )
-if not exist "installer_output\SpectraViewer_Setup.exe" goto :fail
+if not exist "installer_output\Xpectra_Setup.exe" goto :fail
 echo.
 echo  ============================================================
-echo   Done.  installer_output\SpectraViewer_Setup.exe
+echo   Done.  installer_output\Xpectra_Setup.exe
 echo   Double-click it to install, or send it to colleagues.
 echo  ============================================================
 start "" explorer "%~dp0installer_output"

@@ -69,8 +69,8 @@ def write_pdf(win, path, panels=('spectra', 'kinetics', 'map'), font=8.0):
     W, H = A4
     with PdfPages(path) as pdf:
         f = Figure(figsize=(W * MM, H * MM))
-        f.text(0.08, 0.94, 'Spectra viewer report', fontsize=18, fontweight='bold')
-        f.text(0.08, 0.915, f'{datetime.datetime.now():%Y-%m-%d %H:%M} · Spectra viewer {__version__}', fontsize=9,
+        f.text(0.08, 0.94, 'Xpectra report', fontsize=18, fontweight='bold')
+        f.text(0.08, 0.915, f'{datetime.datetime.now():%Y-%m-%d %H:%M} · Xpectra {__version__}', fontsize=9,
                color='0.4')
         y = 0.87
         for line in summary(win):
@@ -105,7 +105,7 @@ def write_pdf(win, path, panels=('spectra', 'kinetics', 'map'), font=8.0):
                         cell.set_facecolor('#E3EEF3'); cell.get_text().set_fontweight('bold')
                 pdf.savefig(page)
         d = pdf.infodict()
-        d['Title'] = 'Spectra viewer report'; d['Creator'] = f'Spectra viewer {__version__}'
+        d['Title'] = 'Xpectra report'; d['Creator'] = f'Xpectra {__version__}'
     win.redraw_now()
 
 
@@ -166,7 +166,7 @@ def write_excel(win, path):
         sheet('Map', [spectra.variable_label(source, key)] + [f'{w:.2f}' for w in mt.grid],
               [[float(v)] + [float(z) for z in row] for v, row in zip(mt.values, mt.Z)])
     sheet('About', ['Item', 'Value'], [['Made', f'{datetime.datetime.now():%Y-%m-%d %H:%M}'],
-                                       ['Program', f'Spectra viewer {__version__}']] +
+                                       ['Program', f'Xpectra {__version__}']] +
           [['', line] for line in summary(win)])
     wb.save(path)
 

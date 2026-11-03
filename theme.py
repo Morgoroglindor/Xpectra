@@ -1,5 +1,5 @@
 """
-theme.py - light / dark look of the Spectra viewer (copied from LC_viewer's theme.py).
+theme.py - light / dark look of Xpectra (copied from LC_viewer's theme.py).
 
     theme.T            current colours (a dict that is updated in place when the theme changes)
     theme.set('dark')  switch; theme.listeners are called by theme.apply() afterwards
@@ -75,7 +75,15 @@ def settings():
     SPV_SETTINGS_FILE=path.ini keeps them in that file instead (the tests use it to stay off the real settings)."""
     from PyQt6.QtCore import QSettings
     ini = os.environ.get('SPV_SETTINGS_FILE')
-    return QSettings(ini, QSettings.Format.IniFormat) if ini else QSettings('SpectraViewer', 'SpectraViewer')
+    if ini:
+        return QSettings(ini, QSettings.Format.IniFormat)
+    s = QSettings('Xpectra', 'Xpectra')
+    if not s.allKeys():                                     # the first start after the rename: keep what Spectra viewer had
+        old = QSettings('SpectraViewer', 'SpectraViewer')
+        for k in old.allKeys():
+            s.setValue(k, old.value(k))
+        s.sync()
+    return s
 
 
 def load_pref():
@@ -137,7 +145,7 @@ def _assets(accent):
     theme into a cache folder at 1x and 2x (Qt picks name@2x.png on high-DPI screens). Returns {name: path}."""
     from PyQt6.QtCore import QPointF, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-    folder = os.path.join(tempfile.gettempdir(), 'spectraviewer_style', f"{T['name']}_{accent.lstrip('#')}")
+    folder = os.path.join(tempfile.gettempdir(), 'xpectra_style', f"{T['name']}_{accent.lstrip('#')}")
     os.makedirs(folder, exist_ok=True)
 
     def chevron(p, s, up):                                 # a 10 x 10 chevron, pointing down (or up)
@@ -430,7 +438,7 @@ def make_app(argv, name, accent=None):
                 0, lambda: current_pref == 'system' and apply(app, 'system')))
     except AttributeError:                                 # Qt before 6.5: no system scheme to follow
         pass
-    ico = resource('spectraviewer.ico')
+    ico = resource('xpectra.ico')
     if ico:
         app.setWindowIcon(QtGui.QIcon(ico))
     return app

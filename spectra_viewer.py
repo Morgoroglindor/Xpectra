@@ -1,5 +1,5 @@
 """
-spectra_viewer.py - Spectra viewer: UV-vis (Cary 50 etc.: .DSW, .BSW) and fluorescence (Cary Eclipse: .FBSW, .FDSW)
+spectra_viewer.py - Xpectra: UV-vis (Cary 50 etc.: .DSW, .BSW) and fluorescence (Cary Eclipse: .FBSW, .FDSW)
 scans, the CSV the instruments export, and kinetics tables.
 
     python spectra_viewer.py [file.DSW | file.FBSW | folder ...]
@@ -36,7 +36,7 @@ from rangeslider import AxisRange
 from series_widgets import FitControls, VariablePicker
 from version import __version__
 
-APP_NAME = 'Spectra viewer'
+APP_NAME = 'Xpectra'
 FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
           '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;'
           'IR and Raman (*.sp *.SP *.asc *.ASC *.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.csv *.txt);;'
@@ -1238,13 +1238,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     def close_all(self):
         self.ref_trace = None
-        self.files.clear(); self.tree.clear(); self.exp_key = None; self.exp_states = {}
+        self.files.clear(); self.tree.clear(); self.exp_key = None; self.exp_states = {}; self.exp_hidden = set()
         self.refresh_experiments(); self.redraw(); self._show_details()
 
     def save_session(self):
         if not self.files:
             self.statusBar().showMessage('Nothing open to save', 5000); return
-        path = self._ask_save('Save the session', self._default_name('session.spvs'), 'Spectra viewer session (*.spvs)')
+        path = self._ask_save('Save the session', self._default_name('session.spvs'), 'Xpectra session (*.spvs)')
         if path:
             import session
             session.save(self, path)
@@ -1254,7 +1254,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
     def open_session(self, path=None):
         if not path:
             start = theme.settings().value('last_dir', '')
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open a session', start, 'Spectra viewer session (*.spvs)')
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open a session', start, 'Xpectra session (*.spvs)')
         if not path:
             return
         import session
@@ -2376,8 +2376,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     def show_eem(self):
         """The Map tab on its excitation-emission map (fluorescence of one sample at two excitations or more)."""
-        if self.exp_key is None or 'fluorescence' not in self.exp_key:
-            self.show_experiment(('fluorescence',))
+        self.show_experiment('fluorescence')
+        self.show_kind('fluorescence')
         self.tabs.setCurrentWidget(self.map_tab)
         self.redraw_now()
         c = self.map_tab.choice
@@ -2807,10 +2807,11 @@ mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put i
 bottom one (with more, the right one the last, and a list chooses for the left one); double-click to the left of a graph (its numbers or title) for its y title, limits, ticks and scale.
 <br><br><b>Title and legend</b> (Text &amp; axes): type a title; Edit legend…, or double-click the legend, renames its entries;
 drag it to move it.
-<br><br><b>Experiment tabs</b> (above Spectra, Analysis and Map): one per kind of the files open - UV-vis, Fluorescence, CD,
-IR, Raman, X-ray. The tab decides what the list, the plots, the fits and the exports work on, and keeps its own titles,
-annotations, zoom and wavelengths. <b>+ Combine…</b> makes a tab with several kinds as panels on one x axis (UV-vis + CD),
-which needs them to share the axis (nm; cm⁻¹; 2θ). <b>IR, Raman, X-ray files</b>: .spc, .spa, .dx, .jdx, .dpt, .xrdml, .ras,
+<br><br><b>Radiation tabs</b> (above Spectra, Analysis and Map): one per kind of radiation of the files open - <b>UV-vis</b>
+(absorbance, fluorescence, CD), <b>Infrared</b> (IR, Raman), <b>X-ray</b>. The tab decides what the list, the plots, the fits
+and the exports work on, and keeps its own titles, annotations, zoom and wavelengths. The kinds of a tab share its x axis
+(nm; cm⁻¹; 2θ) and are drawn as panels (Layout) or on one plot; the <b>Show</b> boxes beside the tabs leave a kind out
+(e.g. only absorbance and CD). <b>IR, Raman, X-ray files</b>: .spc, .spa, .dx, .jdx, .dpt, .xrdml, .ras,
 .rasx, .uxd, .brml, .xy, .xye, and text tables whose header names wavenumber, Raman shift or 2-theta. IR is drawn from high
 to low wavenumber (Graph &gt; Axes to change it), with the dips marked when it is in transmittance.
 <br><b>Corrections</b> (on IR, Raman and X-ray tabs): IR as absorbance or %T, a simple ATR correction; removing cosmic-ray

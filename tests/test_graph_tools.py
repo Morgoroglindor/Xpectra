@@ -95,7 +95,7 @@ def test_abs_ex_em_overlay_and_derivative_panel(app, dsw_file, fbsw_file):
     import spectra_viewer
     x, y = spectrum(peak=450, height=0.9)
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file()])
-    w.add_combo(('absorbance', 'fluorescence'))
+    w.show_kinds(('absorbance', 'fluorescence'))
     w.layout_mode.setCurrentIndex(3); w.redraw_now()
     ax = w.spec_plot.ax
     assert len(w.spec_plot.panels) == 1 and ax.get_ylabel() == 'Normalised signal'
@@ -546,50 +546,55 @@ def test_experiment_tabs_and_combinations(app, dsw_file, fbsw_file, tmp_path):
     jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), fbsw_file(), str(jw), str(ir)])
     titles = [w.exp_tabs.tabText(i) for i in range(w.exp_tabs.count())]
-    assert titles == ['UV-vis', 'Fluorescence', 'CD', 'IR'] and w.exp_key == ('ir',)
+    assert titles == ['UV-vis', 'Infrared'] and w.exp_key == ('ir', 'raman')
+    assert not w.kind_row.isVisibleTo(w)                                       # one kind here: no Show boxes
     w.redraw_now()
     assert [t.kind for t in w.all_traces()] == ['ir']
     ax = w.spec_plot.ax
     assert ax.xaxis_inverted() and ax.get_xlabel().startswith('Wavenumber') and ax.get_ylabel() == 'Transmittance (%)'
-    assert any(abs(p - 1700) < 5 for p in [r[1][0] for r in getattr(w, '_peak_rows', [])] or [1700])
     rows = w.peaks_table()[1]
     assert abs(rows[0][4] - 1700) < 3                                          # the dip is the band
     assert w.ax_x.label.text() == 'Wavenumber' and w.peak_table.horizontalHeaderItem(2).text() == 'Band (cm⁻¹)'
-    # the list follows the tab; All / None leave the other tabs alone
+    # UV-vis holds absorbance, fluorescence and CD; the list follows the tab; All / None leave the other tabs alone
     w.show_experiment(('absorbance',)); w.redraw_now()
-    assert [t.kind for t in w.all_traces()] == ['absorbance']
+    assert w.exp_key == ('absorbance', 'fluorescence', 'cd')
+    assert {'absorbance', 'fluorescence', 'cd'} <= {t.kind for t in w.all_traces()} and 'ir' not in {t.kind for t in w.all_traces()}
+    assert w.kind_row.isVisibleTo(w) and all(w.kind_boxes[k].isVisibleTo(w) for k in ('absorbance', 'fluorescence', 'cd'))
+    assert not w.kind_boxes['ir'].isVisibleTo(w)
     w.tick_all(False)
     assert w.all_traces() == [] and w.all_traces(any_experiment=True)
     w.tick_all(True)
+    # Show boxes leave a kind out
+    w.kind_boxes['fluorescence'].setChecked(False); w.redraw_now()
+    kinds = {t.kind for t in w.all_traces()}                                   # (All ticked the HT channel too)
+    assert 'fluorescence' not in kinds and len(w.spec_plot.panels) == len(kinds)
     # each tab keeps its own settings
     w.axis_opts['spectra']['x'] = 'UV title'; w.annots['spectra'].append({'kind': 'text', 'panel': 0, 'x': 400.0, 'y': 0.2, 'text': 'uv'})
     w.k_wls.setValue([[450, None]])
-    w.show_experiment(('cd',)); w.redraw_now()
+    w.show_experiment('ir'); w.redraw_now()
     assert w.axis_opts['spectra'] == {} and w.annots['spectra'] == [] and w.kinetics_wavelengths() == []
-    assert w.spec_plot.ax.get_ylabel() == 'CD (mdeg)'
-    w.show_experiment(('absorbance',)); w.redraw_now()
-    assert w.spec_plot.ax.get_xlabel() == 'UV title' and w.kinetics_wavelengths() == [450]
-    # combined: panels on one axis
-    w.add_combo(('absorbance', 'cd')); w.redraw_now()
-    assert w.exp_tabs.tabText(w.exp_tabs.currentIndex()) == 'UV-vis + CD' and len(w.spec_plot.panels) == 2
-    assert sorted(t.kind for t in w.all_traces()) == ['absorbance', 'cd']
+    w.show_experiment('cd'); w.redraw_now()
+    assert w.spec_plot.panels[0].get_xlabel() in ('', 'UV title') and w.kinetics_wavelengths() == [450]
+    assert w.spec_plot.panels[-1].get_xlabel() == 'UV title' and 'CD (mdeg)' in [a.get_ylabel() for a in w.spec_plot.panels]
     w.tabs.setCurrentIndex(2); w.redraw_now()
     assert w.map_tab.choice.count() >= 1
     w.tabs.setCurrentIndex(0)
-    # kept in a session and in the settings
+    # kept in a session
     p = str(tmp_path / 's.spvs'); session.save(w, p)
     w2 = spectra_viewer.MainWindow(); session.load(w2, p); w2.redraw_now()
-    assert w2.exp_key == ('absorbance', 'cd') and len(w2.spec_plot.panels) == 2
-    w2.show_experiment(('absorbance',)); assert w2.axis_opts['spectra'].get('x') == 'UV title' and w2.kinetics_wavelengths() == [450]
-    # closing a combination; incompatible x axes cannot be combined
-    i = next(k for k in range(w.exp_tabs.count()) if w.exp_tabs.tabData(k) == ('absorbance', 'cd'))
-    w._exp_close(i)
-    assert ('absorbance', 'cd') not in w.exp_combos and w.exp_key == ('absorbance',)
-    from experiments import CombineDialog
-    d = CombineDialog(); d.boxes['absorbance'].setChecked(True)
-    assert d.boxes['cd'].isEnabled() and not d.boxes['ir'].isEnabled() and not d.ok.isEnabled()
-    d.boxes['cd'].setChecked(True); assert d.ok.isEnabled() and d.chosen() == ('absorbance', 'cd')
-    w.close_all(); assert w.exp_tabs.count() == len(w.exp_combos)
+    assert w2.exp_key == ('absorbance', 'fluorescence', 'cd') and len(w2.spec_plot.panels) == len(w.spec_plot.panels)
+    assert not w2.kind_boxes['fluorescence'].isChecked()
+    assert w2.kinetics_wavelengths() == [450]
+    w2.show_experiment('ir'); w2.show_experiment('absorbance')
+    assert w2.axis_opts['spectra'].get('x') == 'UV title' and w2.kinetics_wavelengths() == [450]
+    # a 0.12 session (a tab per kind, combined tabs) opens in the tab of its radiation
+    w2.experiments_restore({'combos': [['absorbance', 'cd']], 'current': ['cd'], 'states': [{'key': ['ir'], 'axis': {'x': 'IR t'}}]})
+    assert w2.exp_key == ('absorbance', 'fluorescence', 'cd')
+    w2.show_experiment('ir'); assert w2.axis_opts['spectra'].get('x') == 'IR t'
+    # show_kinds: only these
+    w.show_kinds(('absorbance', 'cd')); w.redraw_now()
+    assert w.exp_key == ('absorbance', 'fluorescence', 'cd') and w.exp_hidden == {'fluorescence'}
+    w.close_all(); assert w.exp_tabs.count() == 0 and not w.exp_hidden
     w.close(); w2.close()
 
 
@@ -834,7 +839,7 @@ def test_stacking_different_kinds_gives_a_panel_each(app, dsw_file, tmp_path):
     jw = tmp_path / 'cd.jws'
     jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
-    w.add_combo(('absorbance', 'cd'))
+    w.show_kinds(('absorbance', 'cd'))
     w.layout_mode.setCurrentIndex(1); w.mode.setCurrentIndex(0); w.redraw_now()
     assert len(w.spec_plot.panels) == 1 and w.spec_plot.ax2 is not None          # one plot, two y axes: as chosen
     for layout in (0, 1):
@@ -854,14 +859,13 @@ def test_title_box_and_legend_editor(app, dsw_file, tmp_path, monkeypatch):
     jw = tmp_path / 'cd.jws'
     jw.write_bytes(_jws_old_bytes(800, 200, [np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
-    w.add_combo(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.redraw_now()
+    w.show_kinds(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.redraw_now()
     w.plot_title.setText('B2Beet, pH 5'); w.title_typed(); w.font_label.setValue(14); w.redraw_now()
     assert w.spec_plot.panels[0].get_title() == 'B2Beet, pH 5' and w.spec_plot.panels[0].title.get_size() == 15
-    # its own for each tab, and shown in the box again
-    w.show_experiment(('cd',)); w.redraw_now()
-    assert w.plot_title.text() == '' and w.spec_plot.ax.get_title() == ''
-    w.show_experiment(('absorbance', 'cd')); w.redraw_now()
-    assert w.plot_title.text() == 'B2Beet, pH 5'
+    # kept when a kind is left out
+    w.show_kinds(('cd',)); w.redraw_now()
+    assert w.plot_title.text() == 'B2Beet, pH 5' and w.spec_plot.ax.get_title() == 'B2Beet, pH 5'
+    w.show_kinds(('absorbance', 'cd')); w.redraw_now()
     # the legend of both panels can be renamed
     labels = [lab for ax in w.spec_plot.panels for lab in ax.get_legend_handles_labels()[1]]
     d = graph_tools.LegendDialog(w, 'spectra', labels)
@@ -887,7 +891,7 @@ def test_second_graph_has_its_own_y(app, dsw_file, tmp_path):
     jw = tmp_path / 'cd.jws'
     jw.write_bytes(_jws_old_bytes(800, 200, [20 * np.sin(np.linspace(0, 9, 601)), np.full(601, 300.0)]))
     w = spectra_viewer.MainWindow([dsw_file('a.DSW', [('abs', x, y, '9/21/2026 10:00:00 AM')]), str(jw)])
-    w.add_combo(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.show(); app.processEvents(); w.redraw_now()
+    w.show_kinds(('absorbance', 'cd')); w.mode.setCurrentIndex(2); w.show(); app.processEvents(); w.redraw_now()
     c = w.spec_plot
     top = c.panels[0].get_ylim()
     d = graph_tools.AxisDialog(w, 'spectra', c, panel=1)
@@ -918,9 +922,9 @@ def test_second_graph_has_its_own_y(app, dsw_file, tmp_path):
     w.auto_y.setChecked(True); w.redraw_now()
     assert (w.spec_plot.view or {}).get('y') in (None, {})
     # one graph: the right slider goes
-    w.show_experiment(('cd',)); w.redraw_now()
+    w.show_kinds(('cd',)); w.redraw_now()
     assert not w.ax_y2.isVisibleTo(w)
-    w.show_experiment(('absorbance', 'cd')); w.redraw_now()
+    w.show_kinds(('absorbance', 'cd')); w.redraw_now()
     c = w.spec_plot
     # a double-click beside a graph opens that graph
     c.draw()

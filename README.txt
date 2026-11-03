@@ -1,9 +1,9 @@
-Spectra viewer - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW, scanning kinetics .BSK),
+Xpectra - Varian / Agilent Cary spectra: UV-vis (Cary 50: .DSW, baselines .BSW, scanning kinetics .BSK),
 fluorescence (Cary Eclipse: .FBSW, .FDSW), the .csv the instruments export, and kinetics tables. (Called "UV viewer" up
-to version 0.2.)
+to version 0.2, "Spectra viewer" up to 0.12.)
 
 Run from source:   pip install -r requirements.txt  ;  python spectra_viewer.py [file.DSW | file.FBSW | folder ...]
-Windows installer: double-click BUILD_INSTALLER.bat; it creates installer_output\SpectraViewer_Setup.exe
+Windows installer: double-click BUILD_INSTALLER.bat; it creates installer_output\Xpectra_Setup.exe
                    (it upgrades an installed "UV viewer": same folder, its old program file and shortcuts removed)
 Tests:             pip install -r requirements-dev.txt  ;  python -m pytest
                    (tests\test_real_files.py also runs on real files when SPV_SAMPLES names a folder of Cary files;
@@ -23,7 +23,7 @@ Files
   rangeslider.py   the two-handle range slider and the axis row ([from] [=====] [to]) under the spectra
   theme.py, icons.py, applog.py   look (light / dark), toolbar icons, log file + crash dialog - copied from LC_viewer
   version.py       the version number (About box and installer)
-  tools\make_icon.py   draws spectraviewer.ico
+  tools\make_icon.py   draws xpectra.ico
 
 The file format (no documentation; worked out from the files and checked against the instruments' CSV exports)
   A length byte + "Varian UV-VIS-NIR", "TContinuumStore", then per scan: a header, the points as little-endian float32
@@ -161,6 +161,9 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.13.0: renamed Xpectra (exe Xpectra.exe, settings HKCU\Software\Xpectra copied from SpectraViewer on the first start,
+    log %APPDATA%\Xpectra). Tabs by radiation instead of by kind: UV-vis (absorbance, fluorescence, CD), Infrared
+    (IR, Raman), X-ray; Show boxes leave kinds out; the + Combine tabs are gone (0.12 sessions open in their radiation tab).
   0.12.4: PerkinElmer IR (other_formats.read_pe_sp, read_pe_asc), checked on 4 real .sp files against their .asc exports.
   0.12.3: each graph its own y: AxisDialog per graph (axis_opts['panels']), a second Y slider on the right (ax_y2) for the
     last graph. 0.12.2: Stack gives each kind a panel; Title box and Edit legend in Text & axes.
@@ -189,6 +192,6 @@ Using it
   Language: View > Language > Portugues (i18n.py: a dictionary over the widgets; plots and messages stay English).
 
 Settings (theme, window position, recent files, the display options) are kept in the registry
-(HKCU\Software\SpectraViewer; "UV viewer" kept its own under UVViewer); SPV_SETTINGS_FILE=file.ini moves them to a file
+(HKCU\Software\Xpectra, copied from HKCU\Software\SpectraViewer the first time; "UV viewer" kept its own under UVViewer); SPV_SETTINGS_FILE=file.ini moves them to a file
 (the tests do this).
-Log file: %APPDATA%\SpectraViewer\spectraviewer.log
+Log file: %APPDATA%\Xpectra\xpectra.log

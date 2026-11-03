@@ -10,7 +10,7 @@ QtWidgets = pytest.importorskip('PyQt6.QtWidgets')
 @pytest.fixture(scope='module')
 def app():
     import theme
-    return QtWidgets.QApplication.instance() or theme.make_app(['test'], 'Spectra viewer test')
+    return QtWidgets.QApplication.instance() or theme.make_app(['test'], 'Xpectra test')
 
 
 def test_open_draw_kinetics_export(app, dsw_file, tmp_path, monkeypatch):
@@ -70,10 +70,9 @@ def test_kinetics_table_file(app, tmp_path):
 def test_uv_and_fluorescence_together(app, dsw_file, fbsw_file):
     import spectra_viewer
     w = spectra_viewer.MainWindow([dsw_file(), fbsw_file()])
-    assert w.exp_tabs.count() == 2 and w.exp_key == ('fluorescence',)         # a tab each, the last opened on show
+    assert w.exp_tabs.count() == 1 and w.exp_key == ('absorbance', 'fluorescence', 'cd')   # both in the UV-vis tab
     w.redraw_now()
-    assert [t.kind for t in w.all_traces()] == ['fluorescence']
-    w.add_combo(('absorbance', 'fluorescence')); w.redraw_now()
+    assert sorted(t.kind for t in w.all_traces()) == ['absorbance', 'fluorescence']
     assert len(w.spec_plot.panels) == 2                       # UV-vis above, fluorescence below, one wavelength axis
     assert w.spec_plot.panels[1].get_ylabel().startswith('Intensity')
     assert [w.peak_table.item(r, 1).text() for r in range(2)] == ['UV-vis', 'Fluor. emission, Ex 445 nm']

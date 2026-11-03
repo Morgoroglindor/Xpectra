@@ -18,7 +18,7 @@ PT = {
     'ATR correction': 'Correção de ATR', 'Remove spikes (cosmic rays)': 'Remover picos espúrios (raios cósmicos)',
     'Background': 'Fundo', 'Width': 'Largura', 'Rubber band': 'Elástico', 'Asymmetric least squares': 'Mínimos quadrados assimétricos',
     'Strip Cu Kα₂': 'Remover Kα₂ do Cu', 'Wavenumber': 'Número de onda',
-    '+ Combine…': '+ Combinar…', 'Combine experiments in a tab': 'Combinar experimentos numa aba', 'X-ray': 'Raios X',
+    'Infrared': 'Infravermelho', 'Show:': 'Mostrar:', 'Fluorescence': 'Fluorescência', 'X-ray': 'Raios X',
     'IR': 'IV', 'CD': 'DC',
     'CD: HT limit': 'CD: limite de HT', 'HT voltage': 'Tensão HT',
     'Points and fit tools': 'Pontos e ferramentas de ajuste', 'Click a point to exclude it from the fits': 'Clicar num ponto para excluí-lo dos ajustes',

@@ -161,6 +161,13 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.15.0: files that do not open listed under the list (show_broken; an empty Cary file says so), replicates averaged
+    with SD error bars (spectra.average_replicates, k_avg) and names checked against the clock (clock_mismatches),
+    worked-out ε from a chosen spectrum (eps_ref), CD as Δε / [θ] / [θ] per residue (Options.cd_*), an energy or
+    wavenumber axis on top (energy_axis), File > Save for a journal (figure_dialog.quick_save), Stokes shift
+    (graph_tools.StokesDialog), Bruker OPUS and Renishaw .wdf (other_formats.read_opus / read_wdf; checked on
+    spectrochempy_data's test files: A = 2.72740 at 2303.87 cm⁻¹ as spectrochempy reads it), folding settings
+    panels and tables (Fold, set_folds), the x title of IR + Raman panels (was 'Wavelength (nm)').
   0.14.0: 2nd-derivative panel beside the spectra (PlotCanvas.layout(side=True); panel_at by x); legend: on / off
     and size in Display, right-click Hide / larger / smaller, wheel over it (on_wheel), fit_legend shrinks one too big;
     Analysis 'Values from' (k_signal, kin_options: the spectra or their derivatives); ε worked out at the other

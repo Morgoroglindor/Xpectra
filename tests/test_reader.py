@@ -1,4 +1,5 @@
 import datetime
+import os
 
 import numpy as np
 import pytest
@@ -212,3 +213,66 @@ def test_scanning_kinetics_bsk(tmp_path):
     assert s1[0] == (0.0, 0.902) and s1[-1][0] == 15.0
     r = fitting.fit('exp1', [x for x, _ in s1], [y for _, y in s1])
     assert r.params['k'][0] == pytest.approx(0.05, rel=0.01)
+
+
+def _opus_bytes(x0, x1, y, plf='AB'):
+    """A minimal OPUS file: the directory at 24, an acquisition block (PLF), the AB data block and its parameters."""
+    import struct
+
+    def param(name, typ, raw):
+        raw = raw + b'\0' * (-len(raw) % 2)
+        return name.encode() + b'\0' + struct.pack('<HH', typ, len(raw) // 2) + raw
+
+    def pblock(items):
+        body = b''.join(items) + b'END\0' + b'\0' * 4
+        return body + b'\0' * (-len(body) % 4)
+    acq = pblock([param('PLF', 2, plf.encode() + b'\0\0')])
+    abp = pblock([param('NPT', 0, struct.pack('<i', len(y))), param('FXV', 1, struct.pack('<d', x0)),
+                  param('LXV', 1, struct.pack('<d', x1)), param('CSF', 1, struct.pack('<d', 1.0)),
+                  param('DXU', 2, b'WN\0\0')])
+    data = np.asarray(y, '<f4').tobytes()
+    blocks, pos, body = [(48, 0, acq), (15, 16, data), (31, 16, abp)], 504, b''
+    head = bytearray(504); head[:4] = b'\x0a\x0a\xfe\xfe'
+    for k, (dt, ch, blob) in enumerate(blocks):
+        cur = 24 + 12 * k
+        head[cur], head[cur + 1] = dt, ch
+        struct.pack_into('<ii', head, cur + 4, len(blob) // 4, pos)
+        body += blob; pos += len(blob)
+    return bytes(head) + body
+
+
+def _wdf_bytes(x, spectra):
+    import struct
+    n, m = len(x), len(spectra)
+    h = bytearray(0x200); h[:4] = b'WDF1'; struct.pack_into('<iq', h, 4, 1, 0x200)
+    struct.pack_into('<iqqiiii', h, 0x3C, n, m, m, 1, 1, n, 0)
+    struct.pack_into('<if', h, 0x98, 1, 1e7 / 532)
+    h[0xF0:0xF0 + 5] = b'graph'
+    xl = b'XLST' + struct.pack('<iq', 0, 24 + 4 * n) + struct.pack('<ii', 1, 1) + np.asarray(x, '<f4').tobytes()
+    da = b'DATA' + struct.pack('<iq', 0, 16 + 4 * n * m) + np.asarray(spectra, '<f4').tobytes()
+    return bytes(h) + xl + da
+
+
+def test_bruker_opus_and_renishaw_wdf(tmp_path):
+    import spectra_viewer
+    x = np.linspace(4000, 400, 1801)
+    y = 0.5 * np.exp(-((x - 1700) / 15) ** 2)
+    p = tmp_path / 'sample_A.0'
+    p.write_bytes(_opus_bytes(4000, 400, y))
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'ir' and t.name == 'sample_A' and t.y_label.startswith('Abs') and np.allclose(t.y, y, atol=1e-6)
+    p2 = tmp_path / 'sample_B.1'
+    p2.write_bytes(_opus_bytes(4000, 400, 1 - y, 'TR'))
+    t2 = cary_reader.read(str(p2)).traces[0]
+    assert 'Transmittance' in t2.y_label and t2.y.max() == pytest.approx(100, abs=0.1)
+    rs = np.linspace(1200, 2800, 801)
+    sp = [100 + 1000 * np.exp(-((rs - c) / 10) ** 2) for c in (1582, 2680)]
+    w = tmp_path / 'graphene.wdf'
+    w.write_bytes(_wdf_bytes(rs, sp))
+    f = cary_reader.read(str(w))
+    assert len(f.traces) == 2 and f.traces[0].kind == 'raman' and f.traces[0].name == 'graph #1'
+    xs, ys = f.traces[1].sorted()
+    assert xs[np.argmax(ys)] == pytest.approx(2680, abs=2)
+    other = tmp_path / 'notes.1'; other.write_text('not a spectrum')               # a number at the end is not enough
+    names = [os.path.basename(q) for q in spectra_viewer.folder_files(str(tmp_path))]
+    assert 'sample_A.0' in names and 'graphene.wdf' in names and 'notes.1' not in names

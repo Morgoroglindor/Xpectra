@@ -122,6 +122,34 @@ def _finish(fig, font, line, grid, paper=False):
             t.set_fontsize(font)
 
 
+def journal_size(journal, column):
+    """(width mm, font pt) of a journal's single / 1.5 / double column ('single', '1.5', 'double'); None if it has none."""
+    for name, w, f in PRESETS:
+        if w is not None and name.split(' · ')[0] == journal and name.endswith(f'{column} column'):
+            return w, f
+    return None
+
+
+def quick_save(win, column, path):
+    """The plot of the open tab at a journal's column width in one step: the journal last used in the figure editor
+    (ACS at first), its font size, the editor's line width, grid and dpi; the height keeps the editor's proportions.
+    Returns the size used (width mm, height mm)."""
+    s = theme.settings()
+    journal = str(s.value('figure/journal', 'ACS'))
+    size = journal_size(journal, column) or journal_size('ACS', column) or (82.5, 8)
+    width, font = size
+    ratio = float(s.value('figure/height', 65)) / max(float(s.value('figure/width', 82.5)), 1)
+    height = width * min(max(ratio, 0.3), 1.2)
+    if column == 'double':                                  # a full-width figure of one plot: not as tall as it is wide
+        height = min(height, width * 0.55)
+    key = ('spectra', 'kinetics', 'map')[win.tabs.currentIndex()]
+    fig = render(win, [key], width, height, 1, font, float(s.value('figure/line', 1.0)),
+                 str(s.value('figure/grid', 'false')) == 'true', 'none', win.paper())
+    save(fig, path, int(s.value('figure/dpi', 600)))
+    win.redraw_now()
+    return width, height
+
+
 def save(fig, path, dpi=600):
     kw = {}
     if path.lower().endswith(('.tif', '.tiff')):
@@ -258,6 +286,8 @@ class FigureDialog(QtWidgets.QDialog):
         save(fig, path, int(self.dpi.currentText()))
         self.win.redraw_now()
         s = theme.settings()
+        if self.preset.currentData() != 'Custom':
+            s.setValue('figure/journal', self.preset.currentData().split(' · ')[0])
         for k, v in (('width', self.width.value()), ('height', self.height.value()), ('font', self.font.value()),
                      ('line', self.line.value()), ('grid', 'true' if self.grid.isChecked() else 'false'),
                      ('dpi', self.dpi.currentText())):

@@ -5,6 +5,8 @@ other_formats.py - infrared, Raman and X-ray diffraction files, as Traces of kin
     PerkinElmer     .sp (Spectrum, the binary file) and its .asc export: IR, and UV-vis from a Lambda
     JCAMP-DX        .dx .jdx (infrared, Raman, UV-vis): plain, and the compressed forms (PAC, SQZ, DIF, DUP)
     Thermo          .spc (Galactic / GRAMS, new format), .spa (OMNIC)
+    Bruker OPUS     .0, .1, ... (FT-IR; the file name ends in a number): absorbance, else the sample's single channel
+    Renishaw WiRE   .wdf (Raman): one spectrum, or a series / map as one spectrum each
     X-ray           .xrdml (PANalytical), .ras .rasx (Rigaku), .uxd .brml (Bruker)
 
 read(path) returns a CaryFile, or None when the file is none of these (the other readers try it). Only the text tables
@@ -58,6 +60,10 @@ def read(path):
         return fn(path)
     if ext == '.asc':
         return read_pe_asc(path)
+    if ext == '.wdf':
+        return read_wdf(path)
+    if is_opus(path):
+        return read_opus(path)
     if ext in ('.csv', '.txt', '.dat'):
         return read_headed(path)
     return None
@@ -683,4 +689,155 @@ def read_brml(path):
                         x.append(float(cells[2])); y.append(float(cells[-1]))
             if len(x) > 1:
                 traces.append(trace_of(path, _stem(path), x, y, 'xrd', 'Intensity (counts)'))
+    return file_of(path, traces)
+
+
+# ------------------------------------------------------------------------------------------------ Bruker OPUS
+OPUS_MAGIC = b'\x0a\x0a\xfe\xfe'
+_OPUS_NAME = re.compile(r'\.\d{1,4}$')
+# the data blocks (type, channel) in the order taken: AB (absorbance / transmittance as processed), the sample's single
+# channel ScSm, the reference's ScRf; a data block's parameters are in the block of type + 16, same channel
+OPUS_SPECTRA = ((15, 16, 'AB'), (7, 4, 'ScSm'), (11, 4, 'ScRf'))
+
+
+def is_opus(path):
+    """A Bruker OPUS file: its name ends in a number (.0, .1, .0001) and it starts with the OPUS mark."""
+    if not _OPUS_NAME.search(path):
+        return False
+    try:
+        with open(path, 'rb') as fh:
+            return fh.read(4) == OPUS_MAGIC
+    except OSError:
+        return False
+
+
+def _opus_blocks(b):
+    """The directory at byte 24: entries of 12 bytes - type, channel, text type (1 byte each, 1 spare), size in
+    4-byte words, offset."""
+    out = []
+    for cur in range(24, min(len(b), 504) - 11, 12):
+        dtype, chan, ttype = b[cur], b[cur + 1], b[cur + 2]
+        size, off = struct.unpack_from('<ii', b, cur + 4)
+        if off <= 0:
+            break
+        if off + 4 * size <= len(b):
+            out.append((dtype, chan, ttype, size, off))
+    return out
+
+
+def _opus_params(b, off, size):
+    """A parameter block: three-letter name, a spare byte, type (0 int, 1 double, 2-4 text), size in 2-byte words."""
+    out, cur, end = {}, off, off + 4 * size
+    while cur + 8 <= end:
+        name = b[cur:cur + 3].decode('latin-1')
+        if name == 'END':
+            break
+        typ, n = struct.unpack_from('<HH', b, cur + 4)
+        raw = b[cur + 8:cur + 8 + 2 * n]
+        if typ == 0 and len(raw) >= 4:
+            out[name] = struct.unpack_from('<i', raw)[0]
+        elif typ == 1 and len(raw) >= 8:
+            out[name] = struct.unpack_from('<d', raw)[0]
+        elif typ in (2, 3, 4):
+            out[name] = raw.split(b'\0')[0].decode('latin-1', 'replace')
+        cur += 8 + 2 * n
+    return out
+
+
+def read_opus(path):
+    with open(path, 'rb') as fh:
+        b = fh.read()
+    if not b.startswith(OPUS_MAGIC):
+        raise ValueError(f'{os.path.basename(path)}: not a Bruker OPUS file')
+    blocks = _opus_blocks(b)
+    params = {(d, c): _opus_params(b, off, size) for d, c, _t, size, off in blocks if d >= 16 and d not in (0,)}
+    data = {(d, c): (size, off) for d, c, _t, size, off in blocks}
+    info = {}
+    for d in (160, 32, 48, 96):                             # sample, instrument, acquisition, optics
+        info.update({k: v for k, v in params.get((d, 0), {}).items() if isinstance(v, (str, int, float))})
+    for d, c, what in OPUS_SPECTRA:
+        p = params.get((d + 16, c))
+        if (d, c) not in data or not p or not p.get('NPT'):
+            continue
+        n = int(p['NPT'])
+        size, off = data[(d, c)]
+        if n > size:
+            continue
+        y = np.frombuffer(b, '<f4', n, off).astype(float) * float(p.get('CSF', 1.0) or 1.0)
+        x = np.linspace(float(p['FXV']), float(p['LXV']), n)
+        if what == 'AB':                                    # what OPUS made of it: absorbance or transmittance
+            plf = str(info.get('PLF', 'AB')).upper()
+            y_mode = {'TR': 'Transmittance', 'AB': 'Absorbance', 'RAM': 'Raman intensity', 'KM': 'Kubelka-Munk',
+                      'REF': 'Reflectance'}.get(plf, 'Absorbance')
+            if plf == 'TR' and np.nanmax(y) <= 1.5:         # a fraction: as %
+                y = y * 100
+                y_mode = 'Transmittance (%)'
+        else:
+            y_mode = 'Single channel (a.u.)'
+        dxu = str(p.get('DXU', 'WN')).upper()
+        kind = 'raman' if 'RAM' in str(info.get('PLF', '')).upper() or dxu == 'RAM' else 'ir'
+        if dxu not in ('WN', 'MI', 'RAM', ''):
+            raise ValueError(f'{os.path.basename(path)}: an OPUS {dxu} axis (an interferogram?) is not a spectrum')
+        x_mode = 'Wavenumbers' if kind == 'ir' else 'Raman shift (cm⁻¹)'
+        if dxu == 'MI':                                     # micrometres -> wavenumber
+            x = 1e4 / x
+        name = _stem(path)                                  # (SNM, the sample field, is often the same in every file)
+        when = f"{p.get('DAT', '')} {str(p.get('TIM', '')).split(' (')[0]}".strip()
+        extra = {'Instrument': 'Bruker OPUS', 'Block': what, **({'Collected': when} if when else {}),
+                 **{k: str(info[k]) for k in ('SNM', 'SFM', 'INS', 'NSS', 'RES', 'DTC', 'BMS', 'SRC') if k in info}}
+        return file_of(path, [trace_of(path, name, x, y, kind, y_mode, x_mode, extra)])
+    raise ValueError(f'{os.path.basename(path)}: an OPUS file with no spectrum this program reads '
+                     '(only an interferogram or a phase?)')
+
+
+# ------------------------------------------------------------------------------------------------ Renishaw WiRE
+WDF_UNITS = {0: '', 1: 'Raman shift (cm⁻¹)', 2: 'Wavenumbers', 3: 'Nanometers', 4: 'eV', 5: 'µm', 6: 'Counts',
+             17: 'Intensity', 18: 'Relative intensity'}
+MAX_WDF_SPECTRA = 500
+
+
+def _wdf_blocks(b):
+    """Blocks of 4-letter name, uid (int32), size (int64, header included)."""
+    out, pos = {}, 0
+    while pos + 16 <= len(b):
+        name = b[pos:pos + 4].decode('ascii', 'replace')
+        uid, size = struct.unpack_from('<iq', b, pos + 4)
+        if size < 16:
+            break
+        out.setdefault(name, (pos, size))
+        pos += size
+    return out
+
+
+def read_wdf(path):
+    with open(path, 'rb') as fh:
+        b = fh.read()
+    if not b.startswith(b'WDF1') or len(b) < 0x200:
+        raise ValueError(f'{os.path.basename(path)}: not a Renishaw WiRE file')
+    npts, capacity, count = struct.unpack_from('<iqq', b, 0x3C)
+    _accum, ny, nx = struct.unpack_from('<iii', b, 0x3C + 20)
+    laser = struct.unpack_from('<f', b, 0x98 + 4)[0]
+    title = b[0xF0:0x200].split(b'\0')[0].decode('utf-8', 'replace').strip()
+    blocks = _wdf_blocks(b)
+    if 'DATA' not in blocks or 'XLST' not in blocks or npts <= 1 or count <= 0:
+        raise ValueError(f'{os.path.basename(path)}: a WiRE file with no finished spectrum')
+    xpos, _xs = blocks['XLST']
+    _xtype, xunit = struct.unpack_from('<ii', b, xpos + 16)
+    x = np.frombuffer(b, '<f4', nx or npts, xpos + 24).astype(float)[:npts]
+    dpos, dsize = blocks['DATA']
+    have = min(count, (dsize - 16) // (4 * npts))
+    if have <= 0:
+        raise ValueError(f'{os.path.basename(path)}: a WiRE file with no finished spectrum')
+    ys = np.frombuffer(b, '<f4', have * npts, dpos + 16).astype(float).reshape(have, npts)
+    x_mode = WDF_UNITS.get(xunit, 'Raman shift (cm⁻¹)') or 'Raman shift (cm⁻¹)'
+    if xunit == 3:                                          # in nm: photoluminescence, on the UV-vis axis
+        kind, x_mode = 'fluorescence', 'Nanometers'
+    else:
+        kind = 'raman'
+    stem = title or _stem(path)
+    info = {'Instrument': 'Renishaw WiRE', **({'Laser (nm)': f'{1e7 / laser:.1f}' if laser > 1000 else f'{laser:.1f}'}
+                                               if laser > 0 else {}),
+            **({'Spectra in file': f'{count} (the first {MAX_WDF_SPECTRA} shown)'} if have > MAX_WDF_SPECTRA else {})}
+    traces = [trace_of(path, stem if have == 1 else f'{stem} #{i + 1}', x, ys[i], kind, 'Intensity (counts)', x_mode, info)
+              for i in range(min(have, MAX_WDF_SPECTRA))]
     return file_of(path, traces)

@@ -251,7 +251,8 @@ class FitControls(QtWidgets.QWidget):
 PAPER_MARKS = (('s', True), ('o', False), ('^', True), ('D', False), ('v', True), ('o', True))
 
 
-def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False, band=False, excluded=None):
+def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper=False, band=False, excluded=None,
+                errors=None):
     """Plot [(label, colour, x, y), ...] on ax with their fits (one at a time, or a global fit sharing parameters);
     with ax_res the residuals (data - fit) under it. Returns [(label, FitResult)] (fits only).
     paper: journal style - dark grey markers (filled square, open circle, ...) without lines, fits solid red."""
@@ -268,7 +269,11 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
             y[m] = np.nan
         arrays.append((label, col, x, y))
     marks = {}
-    for k, (label, col, x, y) in enumerate(arrays):
+    for k, (label, col, x, y) in enumerate(arrays):         # replicates averaged: ± their standard deviation
+        sd = (errors or {}).get(label)
+        if sd is not None and np.any(sd > 0):
+            ax.errorbar(x, y, yerr=sd, fmt='none', ecolor=theme.T['fig_fg'] if paper else col, elinewidth=0.9,
+                        capsize=2.5, zorder=2, label='_nolegend_')
         if paper:
             m, filled = PAPER_MARKS[k % len(PAPER_MARKS)]
             grey = theme.T['fig_fg']

@@ -47,6 +47,10 @@ class Options:
     background: str = 'none'                                # BACKGROUNDS
     bg_width: int = 100                                     # its width, in points
     ka2: bool = False                                       # X-ray: strip Cu K-alpha-2
+    cd_unit: str = 'mdeg'                                   # CD_UNITS: CD as measured or per concentration
+    cd_conc: float = 0.0                                    # CD: the concentration (µM; 0 = not given)
+    cd_path: float = 1.0                                    # CD: the path length (cm)
+    cd_residues: int = 1                                    # CD: residues (peptide bonds) for the mean residue ellipticity
 
 
 OVER_RANGE = 9.9                                            # the Cary writes 10.0 where no light gets through
@@ -159,6 +163,8 @@ def _processed(trace, opts):
         bx, by = blank.sorted()
         y = y - np.interp(x, bx, by, left=np.nan, right=np.nan)
     y = y * trace.__dict__.get('factor', 1.0)               # the dilution correction
+    if trace.kind == 'cd' and opts.cd_unit != 'mdeg' and cd_convertible(trace, opts):
+        y = y * cd_factor(opts)
     if not uses_nm(trace):
         y = vibrational_corrections(trace, x, y, opts)
     if trace.__dict__.get('ife') is not None:
@@ -432,9 +438,29 @@ def _smooth_derive(x, y, opts):
     return np.interp(x, xu, yu)
 
 
+CD_UNITS = (('mdeg', 'mdeg (as measured)'), ('de', 'Δε (M⁻¹ cm⁻¹)'), ('theta', '[θ] molar ellipticity'),
+            ('mre', '[θ] per residue (proteins)'))
+CD_LABELS = {'de': 'Δε (M⁻¹ cm⁻¹)', 'theta': '[θ] (deg cm² dmol⁻¹)', 'mre': '[θ]MR (deg cm² dmol⁻¹ residue⁻¹)'}
+
+
+def cd_convertible(trace, opts):
+    """A CD in mdeg with a concentration given: it can be shown as Δε or [θ]."""
+    return opts.cd_conc > 0 and opts.cd_path > 0 and 'mdeg' in (trace.y_label or '')
+
+
+def cd_factor(opts):
+    """mdeg -> the chosen unit, with c in M and l in cm: [θ] = θ(mdeg) / (10 c l) in deg cm² dmol⁻¹;
+    Δε = [θ] / 3298.2 = θ(mdeg) / (32982 c l) in M⁻¹ cm⁻¹; per residue: [θ] / the number of residues."""
+    c, l = opts.cd_conc * 1e-6, opts.cd_path
+    theta = 1.0 / (10 * c * l)
+    return {'de': theta / 3298.2, 'theta': theta, 'mre': theta / max(opts.cd_residues, 1)}.get(opts.cd_unit, 1.0)
+
+
 def y_label(trace, opts):
     """'Abs', 'dAbs/dλ (nm⁻¹)', 'd²Intensity/dλ² (a.u. nm⁻²)', ... for what processed() returns."""
     base = trace.y_label
+    if getattr(trace, 'kind', '') == 'cd' and opts.cd_unit != 'mdeg' and cd_convertible(trace, opts):
+        base = CD_LABELS[opts.cd_unit]
     if getattr(trace, 'kind', '') == 'ir':                  # the y the corrections leave
         if opts.ir_y == 'abs' or (opts.atr and not opts.ir_y and not is_transmittance(base)):
             base = 'Abs'
@@ -738,3 +764,61 @@ def write_table_csv(path, header, rows):
 
 def _f(v):
     return '' if v is None or (isinstance(v, float) and math.isnan(v)) else f'{float(v):.6g}'
+
+
+# ------------------------------------------------------------------------------------------------ replicates, clock
+def average_replicates(x, y):
+    """Points at the same x (replicates: '..._40min1', '..._40_min2') as one: (x, mean, standard deviation, count),
+    sorted by x; the deviation is 0 where there is a single point. NaN y (excluded) are left out of the means."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    keys = np.round(x, 6)
+    xs = np.unique(keys[np.isfinite(keys)])
+    mean, sd, n = [], [], []
+    for v in xs:
+        vals = y[(keys == v) & np.isfinite(y)]
+        n.append(len(vals))
+        mean.append(float(np.mean(vals)) if len(vals) else math.nan)
+        sd.append(float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0)
+    return xs, np.array(mean), np.array(sd), np.array(n)
+
+
+def clock_mismatches(rows, tolerance=None):
+    """Spectra whose time in the file name disagrees with when the instrument collected them. rows: (trace, minutes
+    from the name). The clock is lined up with the names by the median offset (the names count from the mixing,
+    the clock from the first scan); a point more than `tolerance` minutes off (default: 2 min or 10 % of the run,
+    the larger) is listed as (trace, name minutes, clock minutes)."""
+    pts = [(t, float(v), (t.collected - min(r[0].collected for r in rows if r[0].collected is not None)).total_seconds() / 60)
+           for t, v in rows if v is not None and getattr(t, 'collected', None) is not None]
+    if len(pts) < 3:
+        return []
+    offset = float(np.median([v - c for _t, v, c in pts]))
+    span = max(v for _t, v, _c in pts) - min(v for _t, v, _c in pts)
+    tol = tolerance if tolerance is not None else max(2.0, 0.1 * span)
+    return [(t, v, c + offset) for t, v, c in pts if abs(v - (c + offset)) > tol]
+
+
+# ------------------------------------------------------------------------------------------------ Stokes shift
+def stokes_shift(l_abs, l_em):
+    """(Δλ nm, Δν̃ cm⁻¹, ΔE eV) between an absorption maximum and an emission maximum, both in nm."""
+    return l_em - l_abs, 1e7 / l_abs - 1e7 / l_em, 1239.84193 / l_abs - 1239.84193 / l_em
+
+
+def emission_max(trace, opts, lo=None, hi=None):
+    """λ of the emission maximum of a fluorescence scan, above its excitation wavelength + 15 nm (the scattered
+    excitation light is not the band); None if there is no point."""
+    x, y = processed(trace, opts)
+    ex = getattr(trace, 'excitation', None)
+    if ex:
+        lo = max(lo if lo is not None else -math.inf, ex + 15)
+    m = np.isfinite(y) & (x >= (lo if lo is not None else -math.inf)) & (x <= (hi if hi is not None else math.inf))
+    return float(x[m][np.argmax(y[m])]) if m.any() else None
+
+
+def name_match(a, b):
+    """How alike two spectrum names are: the length of their common start, case ignored ('HaloBeet_pH7_abs' and
+    'HaloBeet_pH7_Ex480' -> 13)."""
+    a, b = a.lower(), b.lower()
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n

@@ -1071,3 +1071,95 @@ def test_epsilon_at_one_wavelength_gives_the_others(app, dsw_file):
     it = w.k_wls.table.item(1, 1); it.setText('10000'); w.redraw_now()
     assert w.k_wls.value() == [[500, 58000], [420, 10000]] and w.k_wls.derived_at(420) is None
     w.close()
+
+
+def test_broken_files_noted_under_the_list(app, dsw_file, tmp_path, monkeypatch):
+    import spectra_viewer
+    from PyQt6 import QtWidgets
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'warning', lambda *a, **k: pytest.fail('no window for broken files'))
+    empty = tmp_path / 'r_50min.DSW'                                            # as the Cary 50 left one: a header, no scan
+    empty.write_bytes(b'\x11Varian UV-VIS-NIR'.ljust(62, b'\0') + b'r\x05\0\0')
+    w = spectra_viewer.MainWindow([dsw_file('r_45min.DSW'), str(empty)])
+    assert len(w.files) == 1 and w.broken_row.isVisibleTo(w)
+    assert 'r_50min.DSW' in w.broken_note.text() and 'empty' in w.broken_note.text()
+    w.close_all(); assert not w.broken_row.isVisibleTo(w)
+    w.close()
+
+
+def test_replicates_averaged_and_clock_check(app, dsw_file):
+    import spectra
+    import spectra_viewer
+    x = np.arange(300, 701, 1.0)
+    files = []
+    for name, h, clock in (('r_0min', 1.0, '10:00:00'), ('r_10min', 0.8, '10:10:00'), ('r_20min1', 0.62, '10:20:00'),
+                           ('r_20_min2', 0.58, '10:21:00'), ('r_30min', 0.5, '10:52:00')):   # 30 min: collected at 52
+        y = h * np.exp(-((x - 500) / 30) ** 2)
+        files.append(dsw_file(f'{name}.DSW', [('s', x, y, f'9/21/2026 {clock} AM')]))
+    w = spectra_viewer.MainWindow(files)
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[500, None]]); w.redraw_now()
+    lab, col, t, a = w._kin_series[0]
+    assert list(t) == [0, 10, 20, 30] and a[2] == pytest.approx(0.60, abs=1e-3)
+    bars = [c for c in w.kin_plot.ax.containers]
+    assert bars                                                                 # the replicate's error bar
+    assert 'replicates' in w.k_note.text() and 'r_30min.DSW says 30 min' in w.k_note.text()
+    w.k_avg.setChecked(False); w.redraw_now()
+    assert len(w._kin_series[0][2]) == 5
+    xs, m, sd, n = spectra.average_replicates([1, 2, 2, 3], [1.0, 2.0, 4.0, 5.0])
+    assert list(xs) == [1, 2, 3] and m[1] == 3 and sd[1] == pytest.approx(np.sqrt(2)) and list(n) == [1, 2, 1]
+    w.close()
+
+
+def test_eps_reference_cd_units_energy_axis_stokes_journal(app, dsw_file, fbsw_file, tmp_path):
+    import graph_tools
+    import spectra
+    import spectra_viewer
+    from conftest import emission
+    x = np.arange(300, 701, 1.0)
+    std = dsw_file('standard.DSW', [('pure', x, 0.5 * np.exp(-((x - 500) / 30) ** 2) + 0.25 * np.exp(-((x - 420) / 30) ** 2),
+                                     '9/21/2026 9:00:00 AM')])
+    run = [dsw_file(f'r_{t}min.DSW', [('s', x, (1 - 0.3 * k) * np.exp(-((x - 500) / 30) ** 2), '9/21/2026 10:00:00 AM')])
+           for k, t in enumerate((0, 10, 20))]
+    w = spectra_viewer.MainWindow([std] + run)
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[500, 58000], [420, None]]); w.redraw_now()
+    assert w.k_wls.derived_at(420) == pytest.approx(0, abs=50)                 # the run's first spectrum: no 420 band
+    pure = w.files[0].traces[0]
+    w.set_eps_reference(pure); w.redraw_now()
+    assert w.k_wls.derived_at(420) == pytest.approx(58000 * 0.25 / 0.5, rel=0.02)
+    # an energy axis on top of UV-vis
+    w.tabs.setCurrentIndex(0); w.top_axis.setCurrentIndex(w.top_axis.findData('ev')); w.redraw_now()
+    tops = w.spec_plot.ax.child_axes
+    assert tops and tops[0].get_xlabel() == 'Energy (eV)'
+    lo, hi = w.spec_plot.ax.get_xlim()
+    w.spec_plot.draw()
+    ticks = [float(t.get_text().replace('−', '-')) for t in tops[0].get_xticklabels() if t.get_text()]
+    assert {2.0, 2.5, 3.0, 3.5, 4.0} <= set(ticks)                             # eV of 300-700 nm (1.77-4.13)
+    assert tops[0]._functions[0](np.array([500.0]))[0] == pytest.approx(2.4797, abs=1e-3)
+    # one-click journal figure
+    p = tmp_path / 'fig.pdf'
+    import figure_dialog
+    wmm, hmm = figure_dialog.quick_save(w, 'single', str(p))
+    assert p.stat().st_size > 1000 and wmm == 82.5
+    w.close()
+    # CD as Δε and [θ]
+    jw = tmp_path / 'cd.jws'
+    jw.write_bytes(_jws_old_bytes(800, 200, [10 * np.ones(601), np.full(601, 300.0)]))
+    w = spectra_viewer.MainWindow([str(jw)]); w.redraw_now()
+    cd = next(t for t in w.all_traces() if t.kind == 'cd')
+    w.cd_unit.setCurrentIndex(w.cd_unit.findData('de')); w.cd_conc.setValue(50); w.cd_path.setValue(0.1); w.redraw_now()
+    o = w.options()
+    assert spectra.y_label(cd, o).startswith('Δε')
+    assert np.nanmedian(spectra.processed(cd, o)[1]) == pytest.approx(10 / (32982 * 50e-6 * 0.1), rel=1e-3)
+    o2 = spectra.Options(**{**o.__dict__, 'cd_unit': 'theta'})
+    assert np.nanmedian(spectra.processed(cd, o2)[1]) == pytest.approx(10 / (10 * 50e-6 * 0.1), rel=1e-3)
+    assert w.spec_plot.ax.get_ylabel().startswith('Δε')
+    w.cd_unit.setCurrentIndex(0); w.close()
+    # Stokes shift: absorption 450, emission 570
+    w = spectra_viewer.MainWindow([dsw_file('dye_pH7_abs.DSW'), fbsw_file('dye_pH7_Ex445.FBSW')])
+    d = graph_tools.StokesDialog(w)
+    r = d.rows()[0]
+    assert float(r[1]) == pytest.approx(570, abs=1) and float(r[3]) == pytest.approx(450, abs=1)
+    assert float(r[4]) == pytest.approx(120, abs=2) and float(r[5]) == pytest.approx(1e7 / 450 - 1e7 / 570, rel=0.01)
+    d.table.item(0, 3).setText('460')                                          # typed over
+    assert float(d.rows()[0][4]) == pytest.approx(110, abs=1.5)
+    assert spectra.stokes_shift(450, 570)[2] == pytest.approx(1239.84193 / 450 - 1239.84193 / 570)
+    d.close(); w.close()

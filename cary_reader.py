@@ -31,9 +31,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 EXTENSIONS = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.csv', '.txt', '.dat', '.xlsx', '.jws', '.spc', '.spa', '.dx',
-              '.jdx', '.dpt', '.xrdml', '.ras', '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp', '.asc')   # what the viewer opens
+              '.jdx', '.dpt', '.xrdml', '.ras', '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp', '.asc', '.wdf')   # what the viewer opens
+# (and Bruker OPUS, whose names end in a number: .0, .1, ... - other_formats.is_opus)
 BINARY = ('.dsw', '.bsw', '.bsk', '.fbsw', '.fdsw', '.jws', '.spc', '.spa', '.dx', '.jdx', '.dpt', '.xrdml', '.ras',
-          '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp')
+          '.rasx', '.uxd', '.brml', '.xy', '.xye', '.sp', '.wdf')
 TEXT_EXPORTS = ('.csv', '.asc')                             # left out of a folder when its instrument file is there
 MAGIC = b'Varian UV'
 _BLANK = re.compile(r'(cell\s*\d+\s+)?blank\s*\d*', re.I)      # 'Cell1 Blank'; 'Blank2' in a .BSK
@@ -240,6 +241,9 @@ def read(path):
         with open(path, 'rb') as fh:
             traces = parse_binary(fh.read())
     if not traces:
+        size = os.path.getsize(path)
+        if size < 1024:                                     # the instrument saved the file but no scan in it
+            raise ValueError(f'empty: no scan in it ({size} bytes; the run was probably stopped before it was saved)')
         raise ValueError(f'No spectra found in {os.path.basename(path)}')
     for t in traces:
         t.info = parse_info(t.lines) if t.lines else (t.info or {})

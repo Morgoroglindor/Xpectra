@@ -39,7 +39,8 @@ from version import __version__
 APP_NAME = 'Xpectra'
 FILTER = ('Cary UV-vis and fluorescence files, tables (*.dsw *.DSW *.bsw *.BSW *.bsk *.BSK *.fbsw *.FBSW '
           '*.fdsw *.FDSW *.jws *.JWS *.csv *.CSV *.xlsx *.XLSX *.txt *.TXT *.dat *.DAT);;'
-          'IR and Raman (*.sp *.SP *.asc *.ASC *.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.csv *.txt);;'
+          'IR and Raman (*.sp *.SP *.asc *.ASC *.spc *.SPC *.spa *.SPA *.dx *.DX *.jdx *.JDX *.dpt *.DPT *.wdf *.WDF '
+          '*.0 *.1 *.2 *.3 *.4 *.5 *.6 *.7 *.8 *.9 *.0* *.1* *.csv *.txt);;'
           'X-ray diffraction (*.xrdml *.ras *.rasx *.uxd *.brml *.xy *.xye);;Sessions (*.spvs);;All files (*)')
 COLORS = ['#1F77B4', '#D62728', '#2CA02C', '#FF7F0E', '#9467BD', '#8C564B', '#E377C2', '#17BECF', '#BCBD22',
           '#7F7F7F', '#393B79', '#AD494A', '#637939', '#8C6D31', '#7B4173', '#3182BD']
@@ -99,6 +100,73 @@ COLOR_SCHEMES = (('own', 'Each its own'), ('viridis', 'Gradient · viridis'), ('
                  ('coolwarm', 'Gradient · blue → red'), ('turbo', 'Gradient · rainbow'), ('Blues', 'Shades of blue'),
                  ('Reds', 'Shades of red'), ('Purples', 'Shades of purple'), ('Greys', 'Shades of grey'),
                  ('tab10', 'Distinct colours'))
+
+
+class Fold(QtWidgets.QWidget):
+    """A panel in a splitter that folds away and back: side=True, the settings on the right (an arrow strip on its
+    left edge stays); otherwise a table under a plot (its title bar stays). toggled(open) when it changes."""
+    toggled = QtCore.pyqtSignal(bool)
+
+    def __init__(self, inner, title, side=False):
+        super().__init__()
+        self.inner, self.side, self.is_open, self._size = inner, side, True, None
+        self.btn = QtWidgets.QToolButton(); self.btn.setAutoRaise(True)
+        self.btn.clicked.connect(lambda: self.set_open(not self.is_open))
+        if side:
+            lay = QtWidgets.QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+            self.btn.setFixedWidth(16)
+            self.btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Expanding)
+            self.btn.setStyleSheet('QToolButton { border: none; border-radius: 3px; background: rgba(128, 128, 128, 40);'
+                                   ' font-size: 13pt; font-weight: bold; padding: 0; }'
+                                   ' QToolButton:hover { background: rgba(128, 128, 128, 90); }')   # (either theme)
+            lay.addWidget(self.btn); lay.addWidget(inner, 1)
+        else:
+            lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+            self.btn.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.btn.setText(i18n.tr(title))
+            lay.addWidget(self.btn, 0, QtCore.Qt.AlignmentFlag.AlignLeft); lay.addWidget(inner, 1)
+        self.title = title
+        self._look()
+
+    def _look(self):
+        A = QtCore.Qt.ArrowType
+        if self.side:                                       # (a drawn arrow does not show on a tall thin button)
+            self.btn.setText('›' if self.is_open else '‹')
+        else:
+            self.btn.setArrowType(A.DownArrow if self.is_open else A.RightArrow)
+        what = i18n.tr(self.title)
+        self.btn.setToolTip(f'Hide the {what.lower()} (more room for the plot)' if self.is_open else f'Show the {what.lower()}')
+
+    def _splitter(self):
+        p = self.parentWidget()
+        return p if isinstance(p, QtWidgets.QSplitter) else None
+
+    def set_open(self, on):
+        if on == self.is_open:
+            return
+        sp = self._splitter()
+        if not on and sp is not None:                       # remember its size, to come back at it
+            self._size = sp.sizes()[sp.indexOf(self)]
+        self.is_open = on
+        self.inner.setVisible(on)
+        big = QtWidgets.QWIDGETSIZE_MAX
+        if self.side:
+            self.setMaximumWidth(big if on else self.btn.width() + 2)
+        else:
+            self.setMaximumHeight(big if on else self.btn.sizeHint().height() + 2)
+        if sp is not None:                                  # the room it leaves (or takes back) goes to the plot
+            sizes = sp.sizes(); i = sp.indexOf(self); j = 0 if i else 1
+            if on:
+                want = max(self._size or 0, self.minimumSizeHint().width() if self.side else 120)
+            else:
+                want = self.maximumWidth() if self.side else self.maximumHeight()
+            sizes[j] = max(sizes[j] + sizes[i] - want, 50); sizes[i] = want
+            sp.setSizes(sizes)
+        for k in range(sp.count() if sp is not None else 0):  # the handle does nothing while it is folded
+            if k and (sp.widget(k) is self or sp.widget(k - 1) is self):
+                sp.handle(k).setEnabled(on)
+        self._look()
+        self.toggled.emit(on)
 
 
 class Section(QtWidgets.QWidget):
@@ -314,6 +382,29 @@ class CommaFormatter(ticker.ScalarFormatter):
         return super().get_offset().replace('.', ',')
 
 
+ENERGY = {'ev': (1239.84193, 'Energy (eV)'), 'cm': (1e7, 'Wavenumber (cm⁻¹)'), 'kk': (1e4, 'Wavenumber (10³ cm⁻¹)')}
+
+
+def energy_axis(c, unit):
+    """A second x axis on top of the top panel(s) (each panel side by side), in energy or wavenumber: k / λ."""
+    k, label = ENERGY[unit]
+
+    def conv(v):
+        v = np.asarray(v, float)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.where(np.abs(v) > 1e-9, k / np.where(np.abs(v) > 1e-9, v, 1.0), k / 1e-9)
+    for ax in (c.panels if c.side else c.panels[:1]):
+        if ax.get_xscale() != 'linear':
+            continue
+        top = ax.secondary_xaxis('top', functions=(conv, conv))
+        top.set_xlabel(label)
+        top.set_gid('energy')
+        ax.spines['top'].set_visible(True)
+        fg = theme.T['fig_fg']
+        top.tick_params(colors=fg, which='both'); top.xaxis.label.set_color(fg)
+        top.spines['top'].set_color(fg)
+
+
 def fit_legend(c, ax, leg, size, smallest=5.0):
     """A legend larger than its graph (many spectra, long names, panels side by side): its text smaller until it fits,
     down to `smallest` pt; size (the Legend size) is the largest it gets."""
@@ -342,6 +433,9 @@ def text_axes(c, st):
             if a is None:
                 continue
             a.tick_params(labelsize=st['tick'], direction=st['ticks'], which='both')
+            for child in a.child_axes:                      # the energy axis on top
+                child.tick_params(labelsize=st['tick'], direction=st['ticks'], which='both')
+                child.xaxis.label.set_size(st['label'])
             a.xaxis.label.set_size(st['label']); a.yaxis.label.set_size(st['label']); a.title.set_size(st['label'] + 1)
             for t in a.texts:                               # panel names, peak labels: with the numbers
                 if t.get_gid() != 'annot':
@@ -513,6 +607,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         m.addAction(A['figure'])
         a = m.addAction("Save the Map's &series plot…"); a.triggered.connect(self.save_series_figure)
         a = m.addAction('Figure for &publication…'); a.setShortcut('Ctrl+Shift+S'); a.triggered.connect(self.open_figure_editor)
+        jm = m.addMenu('Save for a &journal')
+        jm.setToolTipsVisible(True)
+        for col, text in (('single', '&Single column'), ('1.5', '&1.5 column'), ('double', '&Double column')):
+            a = jm.addAction(text); a.triggered.connect(lambda _=False, col=col: self.save_for_journal(col))
+            a.setToolTip('The plot of the open tab at that width, for the journal last chosen in the figure editor')
         a = m.addAction('&Report (PDF or Excel)…'); a.triggered.connect(self.save_report)
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
@@ -530,6 +629,14 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                                   'and fall; kinetics as markers with red fits')
         self.paper_act.setChecked(str(theme.settings().value('paper_style', 'false')).lower() == 'true')
         self.paper_act.toggled.connect(self._paper_toggled)
+        self.fold_acts = {}
+        for kind, text, key in (('side', 'Settings &panel on the right', 'Ctrl+Alt+P'),
+                                ('bottom', '&Tables under the plots', 'Ctrl+Alt+T')):
+            a = vm.addAction(text); a.setCheckable(True); a.setShortcut(key)
+            a.setChecked(str(theme.settings().value(f'panels/{kind}', 'true')).lower() == 'true')
+            a.setToolTip('Untick to fold it away for a bigger plot (or click the arrow at its edge)')
+            a.toggled.connect(lambda on, kind=kind: self.set_folds(kind, on))
+            self.fold_acts[kind] = a
         pm = vm.addMenu('Plot &proportions')
         pm.setToolTip('The shape of the Spectra plot (the Analysis tab has its own): fill the area, or a fixed height / width')
         self.aspect_group = QtGui.QActionGroup(self)
@@ -566,6 +673,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         a = am.addAction('Batc&h: a whole folder…'); a.triggered.connect(lambda: graph_tools.BatchDialog(self).exec())
         am.addSeparator()
         a = am.addAction('Fluorescence &quantum yield…'); a.triggered.connect(self.open_quantum_yield)
+        a = am.addAction('&Stokes shift (absorption vs emission)…'); a.triggered.connect(self.open_stokes)
         a = am.addAction('&Excitation-emission map (EEM)'); a.triggered.connect(self.show_eem)
         h = self.menuBar().addMenu('&Help')
         h.addAction(A['help'])
@@ -644,6 +752,18 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.tree.currentItemChanged.connect(lambda *_: self._show_details())
         self.tree.itemDoubleClicked.connect(self._item_double_clicked)
         lay.addWidget(self.tree, 1)
+        # the files that could not be opened: a note under the list, not a window to close
+        self.broken = []
+        self.broken_note = QtWidgets.QLabel()
+        self.broken_note.setWordWrap(True); self.broken_note.setVisible(False)
+        self.broken_note.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.broken_note.setStyleSheet('QLabel { color: #b35900; padding: 2px 4px; }')
+        b_x = QtWidgets.QToolButton(); b_x.setText('×'); b_x.setAutoRaise(True); b_x.setToolTip('Hide this note')
+        b_x.clicked.connect(lambda: self.show_broken([]))
+        self.broken_row = QtWidgets.QWidget(); h_ = QtWidgets.QHBoxLayout(self.broken_row); h_.setContentsMargins(0, 0, 0, 0)
+        h_.addWidget(self.broken_note, 1); h_.addWidget(b_x, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        self.broken_row.setVisible(False)
+        lay.addWidget(self.broken_row)
         row = QtWidgets.QHBoxLayout()
         for text, tip, fn in (('All', 'Tick every spectrum', lambda: self.tick_all(True)),
                               ('None', 'Untick every spectrum', lambda: self.tick_all(False)),
@@ -673,6 +793,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.map_tab = MapTab(self)
         self.tabs.addTab(self.map_tab, 'Map')
         self.tabs.currentChanged.connect(lambda *_: (self._place_text_section(), self.redraw()))
+        for kind, folds in self._folds().items():           # folded as they were left
+            for f in folds:
+                f.toggled.connect(lambda on, kind=kind: self.set_folds(kind, on))
+            if not self.fold_acts[kind].isChecked():
+                self.set_folds(kind, False)
         var_group, fit_group = series_widgets.groups()
         var_group.changed.connect(self.redraw); fit_group.changed.connect(self.redraw)
         right = QtWidgets.QWidget(); rv = QtWidgets.QVBoxLayout(right); rv.setContentsMargins(0, 0, 0, 0); rv.setSpacing(2)
@@ -729,6 +854,19 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         for wdg in (self.atr_on, self.spikes_on, self.ka2_on):
             wdg.toggled.connect(lambda *_: self.redraw())
         self.bg_width.valueChanged.connect(lambda *_: self.redraw())
+        self.cd_unit = QtWidgets.QComboBox()
+        for k_, t_ in spectra.CD_UNITS:
+            self.cd_unit.addItem(t_, k_)
+        self.cd_unit.setToolTip('CD per concentration: Δε = θ(mdeg) / (32982 · c · l); [θ] = θ(mdeg) / (10 · c · l) in\n'
+                                'deg cm² dmol⁻¹; per residue: [θ] / the number of residues. Type c (and l) beside it.')
+        self.cd_conc = spin(0, 1e6, 0, 1, 2, ' µM', 100)
+        self.cd_conc.setSpecialValueText('c: type it'); self.cd_conc.setToolTip('The concentration of the CD sample (µM)')
+        self.cd_path = spin(0.001, 10, 1.0, 0.1, 3, ' cm', 88); self.cd_path.setToolTip('The path length of the CD cell')
+        self.cd_res = QtWidgets.QSpinBox(); self.cd_res.setRange(1, 100000); self.cd_res.setValue(1)
+        self.cd_res.setToolTip('Residues (peptide bonds) of the protein / peptide, for [θ] per residue')
+        for w_ in (self.cd_unit, self.cd_conc, self.cd_path, self.cd_res):
+            sig = w_.currentIndexChanged if isinstance(w_, QtWidgets.QComboBox) else w_.valueChanged
+            sig.connect(lambda *_: (self._cd_fields(), self.redraw()))
         self.ht_limit = spin(100, 1200, 800, 25, 0, ' V', 90)
         self.ht_limit.setToolTip('CD: readings where the detector voltage (HT) is above this are masked (with Mask cutoff /\n'
                                  'scatter): too little light reaches it, so the signal is noise or an artefact. Check the\n'
@@ -843,6 +981,12 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.grid_mode = QtWidgets.QComboBox()
         for k_, t_ in (('auto', 'Automatic (none in paper style)'), ('on', 'On'), ('off', 'Off')):
             self.grid_mode.addItem(t_, k_)
+        self.top_axis = QtWidgets.QComboBox()
+        for k_, t_ in (('', 'none'), ('ev', 'energy (eV)'), ('cm', 'wavenumber (cm⁻¹)'), ('kk', 'wavenumber (10³ cm⁻¹)')):
+            self.top_axis.addItem(t_, k_)
+        self.top_axis.setToolTip('UV-vis and fluorescence: a second x axis on top, in energy (E = 1239.84 / λ) or\n'
+                                 'wavenumber (ν̃ = 10⁷ / λ), as photophysics papers show it')
+        self.top_axis.currentIndexChanged.connect(lambda *_: self.redraw())
         self.comma = QtWidgets.QCheckBox('Decimal comma (0,5)')
         self.comma.setToolTip('Numbers on the axes with a comma, as in Portuguese (Origin in pt-BR)')
         for wdg in (self.font_tick, self.font_label, self.font_legend):
@@ -860,7 +1004,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             return w_
         sections = (
             ('Display', True, [('Display', self.mode), ('Stack spacing', self.offset), ('Layout', self.layout_mode),
-                               ('', self._legend_row()), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('', self.d2_panel)]),
+                               ('', self._legend_row()), ('', self.mask_over), ('CD: HT limit', self.ht_limit), ('CD units', self.cd_unit),
+                               ('CD: c, l', self._cd_row()), ('', self.d2_panel)]),
             ('Lines & colours', True, [('Plot shape', self.aspect_combo), ('Colours', self.col_map), ('', self.col_rev),
                                        ('Line width', self.line_w), ('', b_col)]),
             ('Corrections', True, [('IR y', self.ir_y), ('', self.atr_on), ('', self.spikes_on),
@@ -868,7 +1013,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             ('Text & axes', True, [('Title', self.plot_title), ('', b_legend), ('Style', self._style_row()), ('Font', self.font_family), ('Numbers', self.font_tick),
                                    ('Axis titles', self.font_label),
                                    ('Frame', self.frame), ('Ticks', self.ticks_dir), ('', self.minor_on),
-                                   ('Grid', self.grid_mode), ('', self.comma)]),
+                                   ('Grid', self.grid_mode), ('', self.comma),
+                                   ('Axis on top', self.top_axis)]),
             ('Peaks', False, [('', self.peaks_on), ('Prominence', self.prom_pct),
                               ('Search in', pair(self.peak_lo, self.peak_hi)), ('', self.iso_on)]),
             ('Baseline & subtract', False, [('Baseline', self.base_mode), ('λ₁', self.zero_wl), ('λ₂', self.zero_wl2),
@@ -970,7 +1116,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         b = QtWidgets.QPushButton('Use in analysis')
         b.setToolTip('Add the cursor wavelength to the Analysis tab\'s list (plot, fit) and open it')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
-        tl.addLayout(crow)
+        pl.addLayout(crow)                                  # (with the plot: it stays when the table folds away)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
         self.peak_table.setHorizontalHeaderLabels(PEAK_HEADER)
         self.peak_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
@@ -980,10 +1126,12 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.peak_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.peak_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         tl.addWidget(self.peak_table)
-        vs.addWidget(tw)
+        self.spec_bottom = Fold(tw, 'Peak table')
+        vs.addWidget(self.spec_bottom)
         vs.setSizes([620, 200])
         hs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); hs.setChildrenCollapsible(False)
-        hs.addWidget(vs); hs.addWidget(side)
+        self.spec_side = Fold(side, 'Settings', side=True)
+        hs.addWidget(vs); hs.addWidget(self.spec_side)
         hs.setStretchFactor(0, 1); hs.setStretchFactor(1, 0)
         hs.setSizes([900, 280])
         v.addWidget(hs, 1)
@@ -1042,6 +1190,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self._k_custom = 0.81
         self.k_aspect.activated.connect(lambda i: self._k_aspect_chosen(self.k_aspect.itemData(i)))
         self.k_aspect.currentIndexChanged.connect(lambda *_: self.redraw())
+        self.k_avg = QtWidgets.QCheckBox('Average replicates (same x)')
+        self.k_avg.setToolTip('Spectra at the same time / pH (e.g. …_40min1 and …_40_min2) as one point: their mean,\n'
+                              'with ± its standard deviation as an error bar. The fits use the means.')
+        self.k_avg.setChecked(True)
+        self.k_avg.toggled.connect(lambda *_: self.redraw())
         self.k_band = QtWidgets.QCheckBox('95 % confidence band of the fit')
         self.k_band.setToolTip('The range the fitted curve lies in with 95 % confidence, from the errors of its parameters')
         self.k_band.toggled.connect(lambda *_: self.redraw())
@@ -1072,7 +1225,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                                     ('Values from', self.k_signal)]),
             ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
             ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
-            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_band)]),
+            ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_avg), ('', self.k_band)]),
             ('Points and fit tools', True, [('', self.k_mask), ('', b_inc), ('', b_arr), ('', b_rate), ('', b_cmp),
                                             ('', b_glob)]))
         bar = QtWidgets.QWidget(); bar.setObjectName('pdaNav')
@@ -1119,11 +1272,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             tb.horizontalHeader().setStretchLastSection(True)
         self.k_tabs.addTab(self.kin_table, 'Data')
         self.k_tabs.addTab(self.k_fit_table, 'Fit results')
-        vs.addWidget(self.k_tabs)
+        self.kin_bottom = Fold(self.k_tabs, 'Data and fit results')
+        vs.addWidget(self.kin_bottom)
         vs.setSizes([560, 220])
         lv.addWidget(vs, 1)
         hs = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal); hs.setChildrenCollapsible(False)
-        hs.addWidget(left); hs.addWidget(side)
+        self.kin_side = Fold(side, 'Settings', side=True)
+        hs.addWidget(left); hs.addWidget(self.kin_side)
         hs.setStretchFactor(0, 1); hs.setStretchFactor(1, 0)
         hs.setSizes([900, 300])
         v.addWidget(hs, 1)
@@ -1187,11 +1342,21 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             self.tabs.setCurrentIndex(1)
         if todo:
             theme.settings().setValue('last_dir', os.path.dirname(os.path.abspath(todo[0])))
-        if errors:
-            QtWidgets.QMessageBox.warning(self, APP_NAME, 'Some files could not be opened:\n\n' + '\n'.join(errors[:20]))
-        self.statusBar().showMessage(f'Opened {opened} file{"s" * (opened != 1)}', 5000)
+        self.show_broken(self.broken + errors)
+        self.statusBar().showMessage(f'Opened {opened} file{"s" * (opened != 1)}'
+                                     + (f', {len(errors)} not opened (see under the list)' if errors else ''), 8000)
         self.redraw()
         self._show_details()
+
+    def show_broken(self, errors):
+        """The note under the file list: which files could not be opened, and why (all of them in its tooltip)."""
+        self.broken = list(dict.fromkeys(errors))
+        n = len(self.broken)
+        if n:
+            shown = self.broken[:3] + ([f'… and {n - 3} more'] if n > 3 else [])
+            self.broken_note.setText(f'⚠ {n} file{"s" * (n != 1)} not opened:\n' + '\n'.join(shown))
+            self.broken_note.setToolTip('\n'.join(self.broken))
+        self.broken_row.setVisible(bool(n))
 
     def _add_file(self, f, at=None):
         """A file in the list: its spectra under it - for a kinetics run (several series, e.g. the cells of a .BSK)
@@ -1300,6 +1465,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     def close_all(self):
         self.ref_trace = None
+        self.eps_ref = None
+        self.show_broken([])
         self.files.clear(); self.tree.clear(); self.exp_key = None; self.exp_states = {}; self.exp_hidden = set()
         self.refresh_experiments(); self.redraw(); self._show_details()
 
@@ -1460,6 +1627,9 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             m.addAction('Colour…', lambda t=t: self.colour_selected(t))
             m.addAction('Use as the blank of the ticked spectra', lambda t=t: self.use_as_blank(t))
             m.addAction('Use as reference spectrum (Subtract)', lambda t=t: self.set_reference(t))
+            m.addAction('Use for the worked-out ε (Analysis)', lambda t=t: self.set_eps_reference(t))
+            if getattr(self, 'eps_ref', None) is not None:
+                m.addAction('Worked-out ε from the earliest spectrum again', lambda: self.set_eps_reference(None))
             m.addAction('Bands of this spectrum…', lambda t=t: self.open_bands(t))
         m.addAction('Close the selected files', self.close_selected)
         m.addSeparator()
@@ -1500,6 +1670,41 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.details.setPlainText('\n'.join(head + obj.lines))
 
     # ------------------------------------------------------------------------------------------ options
+    def _folds(self):
+        return {'side': [self.spec_side, self.kin_side], 'bottom': [self.spec_bottom, self.kin_bottom]}
+
+    def set_folds(self, kind, on):
+        """Show or fold away the settings panels ('side') or the tables under the plots ('bottom') of every tab."""
+        if not hasattr(self, 'kin_bottom'):                 # (the menu is made before the tabs)
+            return
+        for f in self._folds()[kind]:
+            f.set_open(on)
+        a = self.fold_acts[kind]
+        if a.isChecked() != on:
+            a.blockSignals(True); a.setChecked(on); a.blockSignals(False)
+        theme.settings().setValue(f'panels/{kind}', 'true' if on else 'false')
+        self.redraw()
+
+    def _cd_row(self):
+        w = QtWidgets.QWidget(); h = QtWidgets.QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4)
+        self.cd_res_label = QtWidgets.QLabel(i18n.tr('residues'))
+        for w_ in (self.cd_conc, self.cd_path, self.cd_res_label, self.cd_res):
+            h.addWidget(w_)
+        h.addStretch(1)
+        self._cd_fields()
+        return w
+
+    def _cd_fields(self):
+        """c and l only matter for Δε / [θ]; the residues only per residue."""
+        conv = self.cd_unit.currentData() != 'mdeg'
+        self.cd_conc.setEnabled(conv); self.cd_path.setEnabled(conv)
+        mre = self.cd_unit.currentData() == 'mre'
+        self.cd_res.setVisible(mre)
+        if hasattr(self, 'cd_res_label'):
+            self.cd_res_label.setVisible(mre)
+        if conv and not self.cd_conc.value():
+            self.statusBar().showMessage('CD units: type the concentration (µM) beside them', 6000)
+
     def _legend_row(self):
         """Legend on / off with the size of its text (also: right-click the plot, or the mouse wheel over the legend)."""
         w = QtWidgets.QWidget(); h = QtWidgets.QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
@@ -1526,7 +1731,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                                mask_over=self.mask_over.isChecked(), ht_limit=self.ht_limit.value(),
                                ir_y=self.ir_y.currentData(), atr=self.atr_on.isChecked(), spikes=self.spikes_on.isChecked(),
                                background=self.bg_mode.currentData(), bg_width=self.bg_width.value(),
-                               ka2=self.ka2_on.isChecked())
+                               ka2=self.ka2_on.isChecked(), cd_unit=self.cd_unit.currentData(),
+                               cd_conc=self.cd_conc.value(), cd_path=self.cd_path.value(), cd_residues=self.cd_res.value())
 
     def anchors(self):
         """The anchor wavelengths typed or picked."""
@@ -1757,7 +1963,9 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             for ax in panels:
                 if self.cursor_wl is not None and not self.paper():
                     ax.axvline(self.cursor_wl, color=theme.T['fig_fg'], lw=0.8, ls='--', alpha=0.7)
-            panels[-1].set_xlabel('Wavelength (nm)' if len(groups) > 1 and keys == [None] else traces[0].x_label)
+            several = ('Wavelength (nm)' if spectra.uses_nm(traces[0]) else   # kinds on one axis: its common name
+                       'Wavenumber (cm⁻¹)' if spectra.x_unit(traces[0]) == 'cm⁻¹' else traces[0].x_label)
+            panels[-1].set_xlabel(several if len(groups) > 1 and keys == [None] else traces[0].x_label)
             if c.side:                                      # side by side: each its own x title
                 for ax in panels[:-1]:
                     ax.set_xlabel(panels[-1].get_xlabel())
@@ -1796,6 +2004,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         if traces:
             set_aspect(c, None if c.side else self.plot_aspect())   # side by side: the two fill the area together
             self.finish_plot(c, 'spectra')
+            if spectra.uses_nm(traces[0]) and self.top_axis.currentData():
+                energy_axis(c, self.top_axis.currentData())
             text_axes(c, self.text_style())
         c.draw_idle()
         if canvas is None:
@@ -2282,12 +2492,32 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         lo, hi = self.k_interval()
         return [r for r in rows if r[1] is None or ((lo is None or r[1] >= lo) and (hi is None or r[1] <= hi))]
 
+    def clock_check(self, traces, rows):
+        """Spectra whose time in the file name disagrees with the instrument's clock (spectra.clock_mismatches): only when
+        the x is the time from the names, in minutes."""
+        source, _key = self.k_var.state()
+        if not traces or spectra.resolve_source(traces, source) != 'name':
+            return []
+        f = self._time_factor(traces) or 1
+        return spectra.clock_mismatches([(r[0], None if r[1] is None else r[1] / f) for r in rows])
+
+    def set_eps_reference(self, t):
+        """The spectrum the worked-out ε come from (None: the earliest of the series), e.g. a pure standard."""
+        self.eps_ref = t
+        self.statusBar().showMessage('Worked-out ε: from ' + (t.name if t is not None else 'the earliest spectrum'), 6000)
+        self.redraw()
+
     def _derive_eps(self, wls, timed):
-        """ε at the wavelengths without a typed one, from the first typed ε and the first spectrum (the earliest; at the
-        start of a reaction, only what was put in): ε(λ) = ε(λ₀) · A(λ) / A(λ₀). Shown in the table; {λ: ε}."""
+        """ε at the wavelengths without a typed one, from the first typed ε and one spectrum - the one chosen with
+        right-click > Use for the worked-out ε, else the earliest (at the start of a reaction, only what was put in):
+        ε(λ) = ε(λ₀) · A(λ) / A(λ₀). Shown in the table; {λ: ε}."""
         out, note = {}, ''
         typed = [(j, wl, self.k_wls.eps_at(wl)) for j, wl in enumerate(wls) if self.k_wls.eps_at(wl)]
         first = min(timed, key=lambda r: r[1]) if timed else None
+        ref = getattr(self, 'eps_ref', None)
+        if ref is not None and any(ref is t for f in self.files for t in f.entries):
+            x, y = spectra.processed(ref, self.kin_options())
+            first = (ref, None, [spectra.abs_at(x, y, wl, self.k_win.value()) for wl in wls], None)
         if typed and first is not None and self.kin_options().deriv == 0:
             j0, wl0, e0 = typed[0]
             a0 = first[2][j0]
@@ -2296,8 +2526,10 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                     a = first[2][j]
                     if not self.k_wls.eps_at(wl) and a is not None and np.isfinite(a):
                         out[wl] = e0 * a / a0
-                note = (f'Worked out: ε({wl0:g}) = {e0:g} typed, times A(λ) / A({wl0:g}) of the first spectrum, '
-                        f'{first[0].file_name} ({first[1]:g}). Type over it to use your own.')
+                which = (f'the first spectrum, {first[0].file_name} ({first[1]:g})' if first[1] is not None else
+                         f'{first[0].file_name} · {first[0].name} (chosen with right-click > Use for the worked-out ε)')
+                note = (f'Worked out: ε({wl0:g}) = {e0:g} typed, times A(λ) / A({wl0:g}) of {which}. '
+                        'Type over it to use your own.')
         self.k_wls.set_derived(out, note)
         return out
 
@@ -2319,7 +2551,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         groups = list(dict.fromkeys(r[3] for r in timed))
         derived = self._derive_eps(wls, timed)
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
-        no_eps = []
+        no_eps, errors, n_avg = [], {}, 0
         for name in groups:
             sel = [r for r in timed if r[3] == name]
             for j, wl in enumerate(wls):
@@ -2335,6 +2567,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                     a = a / (eps * self.k_path.value()) * 1e6
                 x_u = spectra.x_unit(traces[0]) if traces else 'nm'
                 lab = f'{wl:g} {x_u}' if name is None else f'{name}, {wl:g} {x_u}'
+                if self.k_avg.isChecked() and len(np.unique(np.round(t, 6))) < len(t):
+                    keep = ~self.point_mask(lab, t)          # (an excluded replicate stays out of the mean)
+                    t, a, sd, n = spectra.average_replicates(t[keep], a[keep])
+                    errors[lab] = sd
+                    n_avg = max(n_avg, int((n > 1).sum()))
                 series.append((lab, self.series_colors.get(lab, COLORS[k % len(COLORS)]), t, a))
                 k += 1
         lo_i, hi_i = self.k_interval()
@@ -2361,7 +2598,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         masks = {s[0]: self.point_mask(s[0], s[2]) for s in series}
         self._kin_fits = series_widgets.draw_series(ax, series, self.k_fit.settings(), unit, self.k_lines.isChecked(),
                                                     ax_res=ax_res if series else None, paper=self.paper(),
-                                                    band=self.k_band.isChecked(), excluded=masks)
+                                                    band=self.k_band.isChecked(), excluded=masks, errors=errors)
         n_out = sum(int(m.sum()) for m in masks.values())
         self._kin_series = series
         self._kin_unit = unit
@@ -2422,6 +2659,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             note += ('   ' if note else '') + (f'{len(cols)} table column{"s" * (len(cols) > 1)} from CSV; '
                                                'wavelength columns on the right-hand nm axis.')
         no_eps = sorted(set(no_eps), key=float)
+        if n_avg:
+            note += f'   {n_avg} time{"s" * (n_avg > 1)} with replicates: their mean ± SD.'
+        clash = self.clock_check(traces, rows)
+        if clash:
+            note += '   Check the names: ' + '; '.join(
+                f'{t.file_name} says {v:g} min but was collected at ≈{c:.0f} min' for t, v, c in clash[:3]) \
+                + (f' (and {len(clash) - 3} more)' if len(clash) > 3 else '') + '.'
         self.k_note.setText(i18n.tr(note) + (f'   {missing} spectra have no value for x and are left out of the plot.'
                                     if missing else '')
                             + (f'   {n_out} points excluded from the fits (crosses).' if n_out else '')
@@ -2644,6 +2888,26 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             spectra.write_table_csv(path, header, out)
             self.statusBar().showMessage(f'Saved the peaks table to {path}', 8000)
 
+    def open_stokes(self):
+        d = graph_tools.StokesDialog(self)
+        theme.register_window(d)
+        d.exec()
+
+    def save_for_journal(self, column):
+        """One step: the plot of the open tab at a journal column width (figure_dialog.quick_save)."""
+        if not self.all_traces() and not self.table_columns():
+            self.statusBar().showMessage('Tick some spectra first', 5000); return
+        import figure_dialog
+        journal = str(theme.settings().value('figure/journal', 'ACS'))
+        if figure_dialog.journal_size(journal, column) is None:
+            self.statusBar().showMessage(f'{journal} has no {column} column size: ACS used', 6000)
+        key = ('spectra', 'analysis', 'map')[self.tabs.currentIndex()]
+        path = self._ask_save('Save for a journal', self._default_name(f'{key}_{column}col.pdf'), figure_dialog.FORMATS)
+        if not path:
+            return
+        w, h = figure_dialog.quick_save(self, column, path)
+        self.statusBar().showMessage(f'Saved {path} ({w:g} × {h:.0f} mm, {journal})', 8000)
+
     def open_figure_editor(self):
         if not self.all_traces() and not self.table_columns():
             self.statusBar().showMessage('Tick some spectra first', 5000); return
@@ -2739,8 +3003,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_signal', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
-                'col_map', 'col_rev', 'line_w', 'ht_limit', 'ir_y', 'atr_on', 'spikes_on', 'bg_mode', 'bg_width', 'ka2_on', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
+                'k_win', 'k_signal', 'k_avg', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
+                'col_map', 'col_rev', 'line_w', 'top_axis', 'ht_limit', 'cd_unit', 'cd_conc', 'cd_path', 'cd_res', 'ir_y', 'atr_on', 'spikes_on', 'bg_mode', 'bg_width', 'ka2_on', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 
     def _load_settings(self):
@@ -2904,7 +3168,17 @@ them; the baseline runs through the spectrum's value at each, by straight lines 
 mark them). <b>Legend</b>: drag it with the mouse (Graph &gt; Legend… to put it back); Display &gt; Legend and its size,
 right-click the plot to hide it, or the mouse wheel over it for larger / smaller text (a legend too big for its graph
 shrinks to fit). <b>Analysis</b>: Values from takes the spectra or their 1st / 2nd derivative; an ε typed at one
-wavelength gives the others (grey) from the first spectrum, ε(λ) = ε(λ₀)·A(λ)/A(λ₀) - type over one to use your own.
+wavelength gives the others (grey) from the first spectrum, ε(λ) = ε(λ₀)·A(λ)/A(λ₀) - type over one to use your own;
+right-click a spectrum &gt; Use for the worked-out ε to take them from it instead (a pure standard).
+<b>Replicates</b> (Analysis &gt; Plot): spectra at the same time / pH are averaged, with ± their standard deviation;
+the note under the plot also flags a file whose time in the name disagrees with the instrument's clock.
+<br><br><b>CD units</b> (Display): Δε = θ(mdeg) / (32982·c·l), [θ] = θ / (10·c·l), or [θ] per residue, with the c (µM) and
+l (cm) typed beside them. <b>Axis on top</b> (Text &amp; axes): energy (eV) or wavenumber over a UV-vis plot.
+<b>Stokes shift</b> (Analysis menu): each emission spectrum against an absorption spectrum - Δλ, Δν̃ (cm⁻¹), ΔE (eV).
+<b>File &gt; Save for a journal</b>: the plot at a single / 1.5 / double column width of the journal last chosen in
+Figure for publication. <b>Folding panels</b>: the arrow at the edge of the settings, the title over a table, or
+View &gt; Settings panel / Tables under the plots (Ctrl+Alt+P, Ctrl+Alt+T). Files that cannot be opened are listed
+under the file list.
 <br><br><b>The y axis of each graph</b>: with two graphs, the Y slider on the left moves the top one and the one on the right the
 bottom one (with more, the right one the last, and a list chooses for the left one); double-click to the left of a graph (its numbers or title) for its y title, limits, ticks and scale.
 <br><br><b>Title and legend</b> (Text &amp; axes): type a title; Edit legend…, or double-click the legend, renames its entries;
@@ -2918,7 +3192,8 @@ and the exports work on, and keeps its own titles, annotations, zoom and wavelen
 to low wavenumber (Graph &gt; Axes to change it), with the dips marked when it is in transmittance.
 <br><b>Corrections</b> (on IR, Raman and X-ray tabs): IR as absorbance or %T, a simple ATR correction; removing cosmic-ray
 spikes; background by rubber band, asymmetric least squares or SNIP; stripping Cu Kα₂. They reach Analysis, Map and exports.
- PerkinElmer: .sp (Spectrum) and its .asc export.
+ PerkinElmer: .sp (Spectrum) and its .asc export. Bruker OPUS (.0, .1, ...: the absorbance, else the single channel)
+and Renishaw WiRE .wdf (Raman; a series or map as one spectrum each, the first 500).
 <br><br><b>Circular dichroism</b>: JASCO .jws files (J-715, J-720, J-815) and their text exports open with a trace per
 channel: CD ticked, HT and absorbance ready to tick. CD readings above the HT limit (Display section) are masked. Peaks are
 marked both ways. Right-click a solvent's spectrum &gt; Use as the blank to subtract it.
@@ -2960,7 +3235,8 @@ def folder_files(d):
     """The scans of a folder in natural name order: the Cary files (.DSW, .BSW, .FBSW, .FDSW) and the .csv files that
     are not just the export of one of them (same name)."""
     names = os.listdir(d)
-    binary = [n for n in names if n.lower().endswith(cary_reader.BINARY)]
+    import other_formats
+    binary = [n for n in names if n.lower().endswith(cary_reader.BINARY) or other_formats.is_opus(os.path.join(d, n))]
     stems = {os.path.splitext(n)[0].lower() for n in binary}
     csvs = [n for n in names if n.lower().endswith(cary_reader.TEXT_EXPORTS) and os.path.splitext(n)[0].lower() not in stems]
     return [os.path.join(d, n) for n in sorted(binary + csvs, key=natural_key)]

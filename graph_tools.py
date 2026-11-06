@@ -876,6 +876,124 @@ class MathDialog(QtWidgets.QDialog):
         self.accept()
 
 
+class StokesDialog(QtWidgets.QDialog):
+    """Stokes shift: each emission spectrum with an absorption spectrum (the most alike name, or chosen), their maxima
+    (found, or typed over) and the shift in nm, cm⁻¹ and eV."""
+    COLS = ['Emission spectrum', 'λem (nm)', 'Absorption spectrum', 'λabs (nm)', 'Δλ (nm)', 'Δν̃ (cm⁻¹)', 'ΔE (eV)']
+
+    def __init__(self, win, parent=None):
+        super().__init__(parent or win)
+        self.win = win
+        self.setWindowTitle('Stokes shift')
+        self.resize(980, 460)
+        everything = win.all_traces(ticked_only=False, any_experiment=True)
+        ticked = {id(t) for t in win.all_traces(any_experiment=True)}
+        fl = [t for t in everything if t.kind == 'fluorescence' and not (t.scan_mode or '').lower().startswith('ex')]
+        self.emissions = sorted(fl, key=lambda t: id(t) not in ticked)
+        self.absorptions = [t for t in everything if t.kind == 'absorbance' and not t.is_blank] + \
+            [t for t in everything if t.kind == 'fluorescence' and (t.scan_mode or '').lower().startswith('ex')]
+        self.opts = win.options()
+        lo, hi = sorted((win.peak_lo.value(), win.peak_hi.value()))
+        self.lo, self.hi = lo, hi
+        v = QtWidgets.QVBoxLayout(self)
+        note = QtWidgets.QLabel('Each emission spectrum with the absorption spectrum whose name is most alike (change it '
+                                'in the list). The maxima are found in the peak search range (emission: above Ex + 15 nm); '
+                                'type over them to use your own. Δν̃ = 10⁷/λabs − 10⁷/λem; ΔE = 1239.84/λabs − 1239.84/λem.')
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.table = _table(editable=True)
+        self.table.setColumnCount(len(self.COLS)); self.table.setHorizontalHeaderLabels(self.COLS)
+        self._busy = True
+        for t in self.emissions:
+            self._add_row(t)
+        if not self.emissions:                              # nothing open: a row to type both maxima in
+            self._add_row(None)
+        self._busy = False
+        self.table.itemChanged.connect(self._typed)
+        v.addWidget(self.table, 1)
+        v.addWidget(_buttons(self, ('Add a row to type in', lambda: self._add_row(None)), ('Copy the table', self.copy)))
+        for i in range(self.table.rowCount()):
+            self._compute(i)
+        hh = self.table.horizontalHeader()                  # the names wide, the numbers as wide as their titles
+        hh.setStretchLastSection(False)
+        for j in range(len(self.COLS)):
+            hh.setSectionResizeMode(j, QtWidgets.QHeaderView.ResizeMode.Stretch if j in (0, 2) else
+                                    QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+
+    def _add_row(self, em):
+        busy, self._busy = self._busy, True
+        i = self.table.rowCount(); self.table.insertRow(i)
+        it = QtWidgets.QTableWidgetItem(em.label if em is not None else '(typed)')
+        it.setFlags(it.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable); it.setData(QtCore.Qt.ItemDataRole.UserRole, em)
+        self.table.setItem(i, 0, it)
+        lem = spectra.emission_max(em, self.opts, self.lo, self.hi) if em is not None else None
+        self.table.setItem(i, 1, QtWidgets.QTableWidgetItem('' if lem is None else f'{lem:.1f}'))
+        combo = QtWidgets.QComboBox()
+        combo.addItem('(typed)', None)
+        for t in self.absorptions:
+            combo.addItem(t.label, t)
+        if em is not None and self.absorptions:
+            best = max(range(len(self.absorptions)), key=lambda k: spectra.name_match(self.absorptions[k].file_name,
+                                                                                      em.file_name))
+            combo.setCurrentIndex(best + 1)
+        combo.currentIndexChanged.connect(lambda _k, combo=combo: self._abs_chosen(combo))
+        self.table.setCellWidget(i, 2, combo)
+        self.table.setItem(i, 3, QtWidgets.QTableWidgetItem(''))
+        for j in (4, 5, 6):
+            it = QtWidgets.QTableWidgetItem(''); it.setFlags(it.flags() & ~QtCore.Qt.ItemFlag.ItemIsEditable)
+            self.table.setItem(i, j, it)
+        self._busy = busy
+        self._abs_chosen(combo)
+
+    def _abs_chosen(self, combo):
+        i = next((r for r in range(self.table.rowCount()) if self.table.cellWidget(r, 2) is combo), None)
+        if i is None:
+            return
+        t = combo.currentData()
+        busy, self._busy = self._busy, True
+        if t is not None:
+            x, y = spectra.processed(t, self.opts)
+            if t.kind == 'fluorescence':                    # an excitation scan: its maximum below Em - 15 nm
+                em = getattr(t, 'emission', None)
+                l, _v = spectra.lambda_max(x, y, self.lo, min(self.hi, em - 15) if em else self.hi)
+            else:
+                l, _v = spectra.lambda_max(x, y, self.lo, self.hi)
+            self.table.item(i, 3).setText('' if l is None or l != l else f'{l:.1f}')
+        self._busy = busy
+        self._compute(i)
+
+    def _typed(self, item):
+        if not self._busy and item.column() in (1, 3):
+            self._compute(item.row())
+
+    @staticmethod
+    def _num(item):
+        try:
+            v = float(item.text().replace(',', '.'))
+        except (AttributeError, ValueError):
+            return None
+        return v if v > 0 else None
+
+    def _compute(self, i):
+        lem, labs = self._num(self.table.item(i, 1)), self._num(self.table.item(i, 3))
+        busy, self._busy = self._busy, True
+        vals = spectra.stokes_shift(labs, lem) if lem and labs else (None, None, None)
+        for j, (v, fmt) in zip((4, 5, 6), zip(vals, ('{:.1f}', '{:.0f}', '{:.3f}'))):
+            self.table.item(i, j).setText('' if v is None else fmt.format(v))
+        self._busy = busy
+
+    def rows(self):
+        out = []
+        for i in range(self.table.rowCount()):
+            combo = self.table.cellWidget(i, 2)
+            out.append([self.table.item(i, 0).text(), self.table.item(i, 1).text(),
+                        combo.currentText() if combo else '', *[self.table.item(i, j).text() for j in (3, 4, 5, 6)]])
+        return out
+
+    def copy(self):
+        QtWidgets.QApplication.clipboard().setText(table_text(self.COLS, self.rows()))
+
+
 class DilutionDialog(QtWidgets.QDialog):
     """The volume added before each spectrum (a titration): the values shown become A × (V₀ + v) / V₀ everywhere -
     plots, Analysis, map, exports."""

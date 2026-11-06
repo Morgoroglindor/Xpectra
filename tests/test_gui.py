@@ -273,3 +273,39 @@ def test_eem_pka_and_quantum_yield_windows(app, dsw_file, tmp_path):
     d.n.setValue(2)
     assert d.warnings                                                   # a second pKa that is not there: said
     d.close(); w.close()
+
+
+def test_settings_and_tables_fold_away(app, dsw_file):
+    import spectra_viewer
+    import theme
+    w = spectra_viewer.MainWindow([dsw_file()])
+    w.resize(1500, 900); w.show(); app.processEvents(); w.redraw_now(); app.processEvents()
+    plot_w, plot_h = w.spec_plot.width(), w.spec_plot.height()
+    w.spec_side.btn.click(); app.processEvents()                                # the arrow on its edge
+    assert not w.spec_side.is_open and not w.kin_side.is_open                   # every tab's settings panel
+    assert not w.fold_acts['side'].isChecked() and w.spec_side.width() <= 20
+    w.fold_acts['bottom'].setChecked(False); app.processEvents()                # View menu
+    assert not w.spec_bottom.is_open and not w.peak_table.isVisibleTo(w) and w.cursor_spin.isVisibleTo(w)
+    app.processEvents()
+    assert w.spec_plot.width() > plot_w + 150 and w.spec_plot.height() > plot_h + 80   # the room goes to the plot
+    assert str(theme.settings().value('panels/side')) == 'false'
+    w.close()
+    w2 = spectra_viewer.MainWindow([]); w2.show(); app.processEvents()
+    assert not w2.spec_side.is_open and not w2.kin_bottom.is_open               # as it was left
+    w2.set_folds('side', True); w2.set_folds('bottom', True); app.processEvents()
+    assert w2.spec_side.is_open and w2.peak_table.isVisibleTo(w2) and w2.spec_side.width() > 200
+    w2.close()
+
+
+def test_ir_and_raman_share_a_wavenumber_axis(app, tmp_path):
+    import spectra_viewer
+    from test_reader import _opus_bytes, _wdf_bytes
+    x = np.linspace(4000, 400, 1801)
+    a = tmp_path / 'film.0'; a.write_bytes(_opus_bytes(4000, 400, 0.5 * np.exp(-((x - 1700) / 15) ** 2)))
+    rs = np.linspace(1200, 2800, 801)
+    r = tmp_path / 'graphene.wdf'; r.write_bytes(_wdf_bytes(rs, [100 + 1000 * np.exp(-((rs - 1582) / 10) ** 2)]))
+    w = spectra_viewer.MainWindow([str(a), str(r)])
+    assert [w.exp_tabs.tabText(i) for i in range(w.exp_tabs.count())] == ['Infrared']
+    w.show_kinds(('ir', 'raman')); w.redraw_now()
+    assert len(w.spec_plot.panels) == 2 and w.spec_plot.panels[-1].get_xlabel() == 'Wavenumber (cm⁻¹)'
+    w.close()

@@ -157,7 +157,9 @@ class MapTab(QtWidgets.QWidget):
                 self.picker.set_state(('ex', ''))
             return [t for t in traces if t.kind == kind and getattr(t, 'excitation', None)
                     and spectra.series_key(t.name) == s[1]]
-        return [t for t in traces if t.kind == kind and (s is None or spectra.trace_key(t) == s)]
+        group = [t for t in traces if t.kind == kind]
+        key_of = spectra.series_of(group)[1]
+        return [t for t in group if s is None or key_of(t) == s]
 
     def _matrix(self, traces, opts):
         source, key = self.picker.state()

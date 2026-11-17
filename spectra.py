@@ -581,19 +581,62 @@ def trace_key(t):
     return f'{k} · Ex ≈{5 * round(ex / 5):g}' if ex else k     # 530 and 531 nm (as the instrument writes it): one series
 
 
-def series_names(traces):
-    """Kinetics series: one per trace_key when there are several keys and a key comes back (multi-cell runs save
-    'reacao' and 'controle' in every file; a scanning-kinetics .BSK holds Sample1_1, Sample2_1, Sample1_2, ... - one
-    series per cell; a fluorescence titration at two excitations - one per Ex), else one series ([None])."""
+def file_key(t):
+    """The series a scan belongs to by its file name: the name without its time ('NaOH_t30min' -> 'NaOH',
+    'rx_malonaBeet_NH3_40min1' -> 'rx_malonaBeet_NH3'; a name that starts with the time: what follows it), without a
+    trailing number when it has no time ('KOH_3' -> 'KOH'); with the excitation of a fluorescence scan, as trace_key."""
+    stem = os.path.splitext(os.path.basename(t.path or t.name))[0]
+    spans = [m.span() for m in _T_NAME.finditer(stem)] + [m.span() for m in _T_UNIT.finditer(stem)]
+    if spans:
+        a, b = max(spans)
+        k = stem[:a].strip(' _-') or stem[b:].lstrip('0123456789').strip(' _-')
+    else:
+        k = _SERIES.sub('', stem.strip())
+    k = k or stem
+    ex = getattr(t, 'excitation', None) if getattr(t, 'kind', '') == 'fluorescence' else None
+    return f'{k} · Ex ≈{5 * round(ex / 5):g}' if ex else k
+
+
+def _groups(keys):
+    """The keys, in order of first appearance, when they really group the scans: several keys, one that comes back,
+    and on average two scans or more each (a titration whose scans are named by their pH, with one pH measured twice,
+    is still one series); else None."""
     count = {}
-    for t in traces:
-        k = trace_key(t)
+    for k in keys:
         count[k] = count.get(k, 0) + 1
-    # several series when names really group: on average two scans or more each (a titration whose scans are named
-    # by their pH, with one pH measured twice, is still one series)
-    if len(count) > 1 and any(n > 1 for n in count.values()) and len(traces) >= 2 * len(count):
-        return list(count)                                  # in order of first appearance
-    return [None]
+    if len(count) > 1 and any(n > 1 for n in count.values()) and len(keys) >= 2 * len(count):
+        return list(count)
+    return None
+
+
+def series_of(traces):
+    """Kinetics series: (keys, key function). By the scan names (trace_key: multi-cell runs save 'reacao' and
+    'controle', or a base each - 'NaOH', 'KOH' - in every file; a scanning-kinetics .BSK holds Sample1_1, Sample2_1, ...;
+    a fluorescence titration at two excitations), else by the file names without their time (file_key: 'NaOH_t5min',
+    'KOH_t5min', ... with scans all called 'sample1'), both when the same scan names come in files of several series
+    ('NaOH_t5min' and 'KOH_t5min', each with 'reacao' and 'controle'). One series: ([None], a function giving None)."""
+    traces = list(traces)
+    by_scan = _groups([trace_key(t) for t in traces])
+    by_file = _groups([file_key(t) for t in traces])
+    if by_scan and by_file:
+        files_of = {}
+        for t in traces:
+            files_of.setdefault(trace_key(t), {}).setdefault(file_key(t), 0)
+            files_of[trace_key(t)][file_key(t)] += 1
+        if any(sum(n > 1 for n in f.values()) > 1 for f in files_of.values()):   # a scan name in two series of files
+            fn = lambda t: f'{file_key(t)} · {trace_key(t)}'
+            return list(dict.fromkeys(fn(t) for t in traces)), fn
+        return by_scan, trace_key
+    if by_scan:
+        return by_scan, trace_key
+    if by_file:
+        return by_file, file_key
+    return [None], lambda t: None
+
+
+def series_names(traces):
+    """The kinetics series of these scans (series_of), [None] when they are one."""
+    return series_of(traces)[0]
 
 
 # The series variable: what each scan of a series is plotted against (the Kinetics tab, the side plot, the map).
@@ -680,9 +723,9 @@ def kinetics(traces, wavelengths, opts, source='auto', window=0.0, key=''):
     series variable (series_x; time in minutes by default). series is None when everything is one series
     (series_names). With the clock each series counts from its own first scan; 'order' numbers each series' scans."""
     source = resolve_source(traces, source)
-    groups = series_names(traces)
+    groups, key_of = series_of(traces)
     name_key = key
-    key = (lambda t: None) if groups == [None] else trace_key
+    key = key_of
     first = {}
     for t in traces:
         if t.collected is not None:

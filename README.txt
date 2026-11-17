@@ -161,6 +161,11 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.15.1: a multi-cell .BSW keeps each cell's baseline after the scans, under the same names, in a TBaselineStore
+    section: read as baselines (cary_reader.parse_binary; a 'Baselines' branch, hidden, out of the kinetics) - they
+    made a flat line at ~0.8 Abs in every series. Series also by file name without its time (spectra.file_key,
+    series_of): NaOH_t5min / KOH_t5min with scans all 'sample1'; both when the same scan names come in two series of
+    files. Checked on Desktop\Novembro\Cinetica_malona: the scans match the instrument's .csv exports.
   0.15.0: files that do not open listed under the list (show_broken; an empty Cary file says so), replicates averaged
     with SD error bars (spectra.average_replicates, k_avg) and names checked against the clock (clock_mismatches),
     worked-out ε from a chosen spectrum (eps_ref), CD as Δε / [θ] / [θ] per residue (Options.cd_*), an energy or

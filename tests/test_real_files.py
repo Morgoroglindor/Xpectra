@@ -16,7 +16,12 @@ pytestmark = pytest.mark.skipif(not FILES, reason='set SPV_SAMPLES to a folder o
 
 @pytest.mark.parametrize('path', FILES, ids=os.path.basename)
 def test_matches_the_instrument_csv(path):
-    f = cary_reader.read(path)
+    try:
+        f = cary_reader.read(path)
+    except ValueError as e:                                 # a file saved without its scan: nothing to compare
+        if 'empty' in str(e):
+            pytest.skip(str(e))
+        raise
     assert f.traces and all(len(t.x) > 10 for t in f.traces)
     assert all(t.info.get('Instrument') for t in f.traces)
     ref = os.path.splitext(path)[0] + '.csv'
@@ -26,6 +31,7 @@ def test_matches_the_instrument_csv(path):
         rows = list(csv.reader(fh))
     names = [c for c in rows[0][::2] if c]
     by_name = {t.name: t for t in f.traces}
+    by_name.update({t.name: t for t in f.traces if not t.is_blank})   # a .BSW's stored baselines share the scans' names
     # the export leaves out the cell blanks of multi-cell runs and the baselines of a kinetics run; a .BSK saved before
     # the run ended lacks its last cycles, which the export (written at the end) has
     assert all(t.is_blank for t in f.traces if t.name not in names)

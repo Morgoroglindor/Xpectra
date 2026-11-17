@@ -1412,12 +1412,14 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         blanks = [t for t in traces if t.is_blank]
         columns = getattr(f, 'columns', [])
         kinetic = any(t.elapsed is not None for t in scans)
-        keys = spectra.series_names(scans) if scans else [None]
+        keys, key_of = spectra.series_of(scans) if scans else ([None], None)
         if keys == [None] and not (kinetic and (blanks or columns)):
+            if any(t.baseline for t in blanks):             # a .BSW's stored baselines (the scans' names): apart
+                return [(None, scans), (f'Baselines   ({len(blanks)})', blanks)]
             return [(None, list(f.entries))]
         out = []
         for k in keys:
-            members = [t for t in scans if k is None or spectra.trace_key(t) == k]
+            members = [t for t in scans if k is None or key_of(t) == k]
             times = [t.elapsed for t in members if t.elapsed is not None]
             span = f', {min(times):.0f}–{max(times):.0f} min' if times else ''
             out.append((f'{k or "Spectra"}   ({len(members)} scan{"s" * (len(members) != 1)}{span})', members))
@@ -1453,6 +1455,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             return f'{t.name}   (vs {t.time_header or "time"})'
         c = t.collected
         extra = f'   · {t.describe.replace("Fluor. ", "")}' if t.kind == 'fluorescence' else ''
+        if t.baseline:
+            extra += '   · baseline'
         return f'{t.name}' + (f'   {c:%H:%M:%S}' if c else '') + extra
 
     def close_selected(self):
@@ -1921,13 +1925,14 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         groups = [g for g in groups if g[2]]
         # each kind its own panel: asked for, or when stacking (kinds on two y scales cannot stack on one plot)
         own_panels = self.layout_mode.currentIndex() == 0 or (self.mode.currentIndex() == 2 and not self._triple)
-        keys = spectra.series_names(traces) if self.layout_mode.currentIndex() == 2 and traces else [None]
+        keys, key_of = (spectra.series_of(traces) if self.layout_mode.currentIndex() == 2 and traces
+                        else ([None], None))
         if keys != [None]:                                  # a panel per series (cell), MAX_PANELS at most
             if len(keys) > MAX_PANELS:
                 self.statusBar().showMessage(f'{len(keys)} series: the first {MAX_PANELS} are shown (untick the others)',
                                              6000)
                 keys = keys[:MAX_PANELS]
-            groups = [(None, k, [t for t in traces if spectra.trace_key(t) == k]) for k in keys]
+            groups = [(None, k, [t for t in traces if key_of(t) == k]) for k in keys]
             axes = c.layout(len(groups))
             where = list(zip(axes, groups))
         elif len(groups) > 1 and own_panels:
@@ -2813,7 +2818,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
     def export_series(self):
         """The ticked spectra of each series (the cells of a kinetics run, reacao / controle, ...) into a CSV each."""
         tr = [t for t in self.all_traces() if not t.is_blank]
-        keys = spectra.series_names(tr) if tr else [None]
+        keys, key_of = spectra.series_of(tr) if tr else ([None], None)
         if keys == [None]:
             self.statusBar().showMessage('The ticked spectra are one series: use Export CSV (Ctrl+E)', 6000); return
         d = theme.settings().value('export_dir', '') or theme.settings().value('last_dir', '')
@@ -2823,7 +2828,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         theme.settings().setValue('export_dir', folder)
         base = self._default_name('').rstrip('_')
         for k in keys:
-            members = [t for t in tr if spectra.trace_key(t) == k]
+            members = [t for t in tr if key_of(t) == k]
             spectra.write_spectra_csv(os.path.join(folder, f'{base}_{_safe(k)}.csv'), members, self.options())
         self.statusBar().showMessage(f'Saved {len(keys)} series ({", ".join(keys)}) to {folder}', 8000)
 
@@ -3257,9 +3262,7 @@ def add_recent(path):
 
 def _series_of(traces):
     """trace -> its series, as series_names groups them (one series when no name repeats, e.g. scans named by pH)."""
-    if spectra.series_names(traces) == [None]:
-        return lambda t: None
-    return spectra.trace_key
+    return spectra.series_of(traces)[1]
 
 
 class Branch:

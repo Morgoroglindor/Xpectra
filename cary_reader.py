@@ -69,7 +69,8 @@ class Trace:
     @property
     def is_blank(self):
         """A blank / baseline: the cell blanks of multi-cell scans ('Cell1 Blank'), the baselines of a scanning-
-        kinetics run ('Blank2', or a scan without a run time such as 'MeOH': self.baseline)."""
+        kinetics run ('Blank2', or a scan without a run time such as 'MeOH': self.baseline), the stored baselines of a
+        multi-cell .BSW (self.baseline)."""
         return self.baseline or bool(_BLANK.fullmatch(self.name.strip()))
 
     @property
@@ -276,15 +277,23 @@ _TIME_TRACE = re.compile(r'_(\d{3,4}(?:\.\d+)?)_\d+$')   # 'Sample1_1_534.90_1':
 
 
 # ------------------------------------------------------------------------------------------------ binary .DSW / .BSW
+_STORE = re.compile(rb'T[A-Z][A-Za-z]{2,30}Store')        # the sections of a WinUV file: TContinuumStore (a scan), ...
+
+
 def parse_binary(b):
     if MAGIC not in b[:64]:
         raise ValueError('Not a Cary WinUV file (no "Varian UV" header)')
+    # a scan inside a TBaselineStore section is a stored baseline, not a measurement: a multi-cell .BSW keeps the
+    # baseline of each cell after the scans, under the samples' own names ('NaOH' twice); the instrument's .csv
+    # export leaves them out
+    stores = [(m.start(), m.group() == b'TBaselineStore') for m in _STORE.finditer(b)]
     traces, pos = [], 0
     while True:
         found = _next_run(b, pos)
         if found is None:
             return traces
         start, n = _extend_back(b, *found, pos)
+        in_baseline = next((base for at, base in reversed(stores) if at < start), False)
         xy = np.frombuffer(b, '<f4', 2 * n, start).reshape(n, 2).astype(float)
         p = start + 8 * n
         name, p = _string(b, p)
@@ -294,7 +303,7 @@ def parse_binary(b):
             if s is None:
                 break
             lines.append(s); p = q
-        traces.append(Trace(name, xy[:, 0].copy(), xy[:, 1].copy(), lines))
+        traces.append(Trace(name, xy[:, 0].copy(), xy[:, 1].copy(), lines, baseline=in_baseline))
         pos = p
 
 

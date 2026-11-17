@@ -276,3 +276,62 @@ def test_bruker_opus_and_renishaw_wdf(tmp_path):
     other = tmp_path / 'notes.1'; other.write_text('not a spectrum')               # a number at the end is not enough
     names = [os.path.basename(q) for q in spectra_viewer.folder_files(str(tmp_path))]
     assert 'sample_A.0' in names and 'graphene.wdf' in names and 'notes.1' not in names
+
+
+def test_stored_baselines_of_a_multi_cell_bsw(tmp_path):
+    """A multi-cell .BSW keeps each cell's baseline after the scans, under the same names, in a TBaselineStore section:
+    they are baselines (hidden with the cell blanks, out of the kinetics), not a second measurement."""
+    from conftest import make_dsw
+    bases = ('NaOH', 'KOH')
+    files = []
+    for k, t in enumerate((0, 10, 20)):
+        samples = [(b, *spectrum(530, 0.1 + 0.3 * k), f'11/8/2026 7:{50 + 2 * k}:10 PM') for b in bases]
+        stored = [(b, spectrum(530, 0.0)[0], np.full(601, 0.8), '11/8/2026 7:46:21 PM') for b in bases]
+        p = tmp_path / f'50_950_t{t}min_.BSW'
+        p.write_bytes(make_dsw(samples) + b'\x0e\0\0\0TBaselineStore' + make_dsw(stored)[82:])
+        files.append(str(p))
+    tr = [t for p in files for t in cary_reader.read(p).traces]
+    assert [t.is_blank for t in tr[:4]] == [False, False, True, True]
+    scans = [t for t in tr if not t.is_blank]
+    assert spectra.series_names(scans) == ['NaOH', 'KOH']
+    rows = spectra.kinetics(scans, [530], spectra.Options())
+    assert [r[1] for r in rows if r[3] == 'NaOH'] == [0, 10, 20]
+    assert [round(r[2][0], 1) for r in rows if r[3] == 'NaOH'] == [0.1, 0.4, 0.7]       # no 0.8 baseline among them
+
+
+def test_series_from_the_file_names(tmp_path):
+    """Scans that do not name their series ('sample1' in every file): the file names without the time do;
+    the same scan names in files of two series: both."""
+    from conftest import make_dsw
+    paths = []
+    for base, h in (('NaOH', 0.5), ('KOH', 0.3)):
+        for t in (0, 5, 10):
+            p = tmp_path / f'{base}_t{t}min.DSW'
+            p.write_bytes(make_dsw([('sample1', *spectrum(530, h + t / 100), '11/8/2026 7:50:10 PM')]))
+            paths.append(str(p))
+    tr = [cary_reader.read(p).traces[0] for p in paths]
+    keys, key_of = spectra.series_of(tr)
+    assert keys == ['NaOH', 'KOH'] and key_of(tr[4]) == 'KOH'
+    rows = spectra.kinetics(tr, [530], spectra.Options())
+    assert [(r[3], r[1]) for r in rows] == [('NaOH', 0), ('NaOH', 5), ('NaOH', 10), ('KOH', 0), ('KOH', 5), ('KOH', 10)]
+    assert spectra.file_key(tr[0]) == 'NaOH'
+    for name, key in (('rx_malonaBeet_pH_10_NH3_40min1', 'rx_malonaBeet_pH_10_NH3'), ('t30_KOH', 'KOH'),
+                      ('KOH_3', 'KOH'), ('reaçao_e_controle_t100min_c50', 'reaçao_e_controle')):
+        assert spectra.file_key(cary_reader.Trace('s', np.zeros(2), np.zeros(2), path=f'C:/x/{name}.DSW')) == key, name
+    # each file with a reaction and a control: four series
+    both = []
+    for base in ('NaOH', 'KOH'):
+        for t in (0, 5):
+            p = tmp_path / f'two_{base}_t{t}min.DSW'
+            p.write_bytes(make_dsw([('reacao', *spectrum(530, 0.5), '11/8/2026 7:50:10 PM'),
+                                    ('controle', *spectrum(530, 0.1), '11/8/2026 7:50:10 PM')]))
+            both += cary_reader.read(str(p)).traces
+    assert spectra.series_names(both) == ['two_NaOH · reacao', 'two_NaOH · controle', 'two_KOH · reacao',
+                                          'two_KOH · controle']
+    # a pH titration (one scan per file, named by pH) stays one series
+    ph = []
+    for v in (2, 3, 4, 5):
+        p = tmp_path / f'pH_{v}_50_950.DSW'
+        p.write_bytes(make_dsw([(str(v), *spectrum(530, 0.5), '11/8/2026 7:50:10 PM')]))
+        ph += cary_reader.read(str(p)).traces
+    assert spectra.series_names(ph) == [None]

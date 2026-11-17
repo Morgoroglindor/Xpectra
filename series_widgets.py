@@ -299,15 +299,16 @@ def draw_series(ax, series, fit_settings, x_unit, lines=True, ax_res=None, paper
         a = lo if lo is not None else float(np.min(x[fin]))
         b = hi if hi is not None else float(np.max(x[fin]))
         xs = np.linspace(a, b, 300)
-        if band:                                            # the 95 % confidence band of the fitted curve
-            w = r.band(xs)
+        if band and not r.undetermined():                   # the 95 % confidence band of the fitted curve (not of a
+            w = r.band(xs)                                  # fit whose parameters the data do not fix: it is boundless)
             if w is not None:
                 ax.fill_between(xs, r.curve(xs) - w, r.curve(xs) + w, color='#E3120B' if paper else col, alpha=0.2, lw=0,
                                 zorder=2)
         if paper:
             ax.plot(xs, r.curve(xs), '-', color='#E3120B', lw=1.3, label='_nolegend_', zorder=4)
         else:
-            ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6, label=f'{label}: fit')
+            ax.plot(xs, r.curve(xs), '--', color=col, lw=1.6,     # (in the legend only for a few series)
+                    label=f'{label}: fit' if len(arrays) <= 3 else '_nolegend_')
         if ax_res is not None:
             m = fin & np.isfinite(y) & (x >= a) & (x <= b)
             if paper:
@@ -331,9 +332,19 @@ def fit_text(results, x_unit):
     shared = next((r.shared for _l, r in results if r.ok and r.shared), ())
     if shared:
         lines.append(f"<i>Global fit: {', '.join(shared)} shared by the {len(results)} series</i>")
+    failed = {}
     for label, r in results:
+        if not r.ok:                                        # the series that could not be fitted: one line per reason
+            failed.setdefault(r.summary(x_unit), []).append(label)
+            continue
         head = f'<b>{label}</b>' if label else ''
-        lines.append(f'{head}{": " if head else ""}{r.summary(x_unit)}')
+        text = r.summary(x_unit).replace('⚠', "<span style='color:#C05600'>⚠")
+        if '⚠' in r.summary(x_unit):
+            text += '</span>'
+        lines.append(f'{head}{": " if head else ""}{text}')
+    for why, labels in failed.items():
+        names = ', '.join(l_ for l_ in labels[:4] if l_) + (f' and {len(labels) - 4} more' if len(labels) > 4 else '')
+        lines.append(f"<span style='color:#888'>Not fitted{' - ' + names if names else ''}: {why}</span>")
     return '<br>'.join(lines)
 
 

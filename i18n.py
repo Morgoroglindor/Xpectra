@@ -18,7 +18,7 @@ PT = {
     'ATR correction': 'Correção de ATR', 'Remove spikes (cosmic rays)': 'Remover picos espúrios (raios cósmicos)',
     'Background': 'Fundo', 'Width': 'Largura', 'Rubber band': 'Elástico', 'Asymmetric least squares': 'Mínimos quadrados assimétricos',
     'Strip Cu Kα₂': 'Remover Kα₂ do Cu', 'Wavenumber': 'Número de onda',
-    'Infrared': 'Infravermelho', 'Peak table': 'Tabela de picos', 'Data and fit results': 'Dados e resultados dos ajustes', 'Settings': 'Configurações', 'Axis on top': 'Eixo em cima', 'CD units': 'Unidades do DC', 'CD: c, l': 'DC: c, l', 'residues': 'resíduos', 'Average replicates (same x)': 'Média das réplicas (mesmo x)', 'size': 'tamanho', 'Values from': 'Valores de', 'Show:': 'Mostrar:', 'Fluorescence': 'Fluorescência', 'X-ray': 'Raios X',
+    'Infrared': 'Infravermelho', 'Series:': 'Série:', 'all': 'todas', 'Peak table': 'Tabela de picos', 'Data and fit results': 'Dados e resultados dos ajustes', 'Settings': 'Configurações', 'Axis on top': 'Eixo em cima', 'CD units': 'Unidades do DC', 'CD: c, l': 'DC: c, l', 'residues': 'resíduos', 'Average replicates (same x)': 'Média das réplicas (mesmo x)', 'size': 'tamanho', 'Values from': 'Valores de', 'Show:': 'Mostrar:', 'Fluorescence': 'Fluorescência', 'X-ray': 'Raios X',
     'IR': 'IV', 'CD': 'DC',
     'CD: HT limit': 'CD: limite de HT', 'HT voltage': 'Tensão HT',
     'Points and fit tools': 'Pontos e ferramentas de ajuste', 'Click a point to exclude it from the fits': 'Clicar num ponto para excluí-lo dos ajustes',

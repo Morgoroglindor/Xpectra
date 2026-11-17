@@ -161,6 +161,12 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.15.2: stored baselines start unticked (drawn only on purpose, never a kinetics point). Series bar above the
+    tabs: all, or one series at a time (Ctrl+PgUp / Ctrl+PgDown; all_traces(series=...)). Two folders open
+    together: an instrument-numbered scan name (sample4, one scan a file) or a name met once goes by its file name
+    (series_of); the name / clock check runs per series. Analysis: the fit results in a short scrolling box, the
+    ones that cannot be fitted on one line; legends never squeeze the plot (fit_legend: set_in_layout(False)); no
+    confidence band for a fit whose parameters the data do not fix; fit lines in the legend only for 3 series or fewer.
   0.15.1: a multi-cell .BSW keeps each cell's baseline after the scans, under the same names, in a TBaselineStore
     section: read as baselines (cary_reader.parse_binary; a 'Baselines' branch, hidden, out of the kinetics) - they
     made a flat line at ~0.8 Abs in every series. Series also by file name without its time (spectra.file_key,

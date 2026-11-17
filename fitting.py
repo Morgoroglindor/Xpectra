@@ -307,7 +307,8 @@ def fit(model, x, y, x_lo=None, x_hi=None, x_unit='min', fixed=None):
         res.error = 'every parameter is fixed: nothing to fit'
         return res
     if len(x) < len(names) - len(fixed) + 1:
-        res.error = f'{len(x)} points: a {MODELS[model][0].lower()} fit needs at least {len(names) - len(fixed) + 1}'
+        res.error = (f'{len(x)} point{"s" * (len(x) != 1)}: a {MODELS[model][0].lower()} fit needs at least '
+                     f'{len(names) - len(fixed) + 1}')
         return res
     if np.ptp(x) == 0:
         res.error = 'all points at the same x'

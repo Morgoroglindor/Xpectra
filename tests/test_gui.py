@@ -309,3 +309,33 @@ def test_ir_and_raman_share_a_wavenumber_axis(app, tmp_path):
     w.show_kinds(('ir', 'raman')); w.redraw_now()
     assert len(w.spec_plot.panels) == 2 and w.spec_plot.panels[-1].get_xlabel() == 'Wavenumber (cm⁻¹)'
     w.close()
+
+
+def test_series_one_at_a_time_and_stored_baselines_unticked(app, tmp_path):
+    import series_widgets
+    import spectra_viewer
+    from conftest import make_dsw, spectrum
+    paths = []
+    for k, t in enumerate((0, 10, 20, 30)):
+        samples = [(b, *spectrum(530, 0.1 + 0.2 * k), f'11/8/2026 8:{10 * k:02d}:00 PM') for b in ('NaOH', 'KOH')]
+        stored = [(b, spectrum(530, 0)[0], np.full(601, 0.8), '11/8/2026 7:46:21 PM') for b in ('NaOH', 'KOH')]
+        p = tmp_path / f'50_950_t{t}min_.BSW'
+        p.write_bytes(make_dsw(samples) + b'\x0e\0\0\0TBaselineStore' + make_dsw(stored)[82:])
+        paths.append(str(p))
+    w = spectra_viewer.MainWindow(paths)
+    w.hide_blanks.setChecked(False); w.redraw_now()                             # (as the user has it)
+    assert all(not t.is_blank for t in w.all_traces())                          # the stored baselines start unticked
+    assert w.series_row.isVisibleTo(w) and [w.series_pick.itemText(i) for i in range(w.series_pick.count())] == \
+        ['all', 'NaOH', 'KOH']
+    w.step_series(1); w.redraw_now()
+    assert {t.name for t in w.all_traces()} == {'NaOH'} and len(w.all_traces()) == 4
+    w.step_series(1); assert w.series_pick.currentText() == 'KOH'
+    w.step_series(1); assert w.series_pick.currentText() == 'all'                # round through all
+    w.tick_all(True); w.redraw_now()                                            # ticked on purpose: drawn, not a kinetics point
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[530, None]]); w.redraw_now()
+    assert [len(s[2]) for s in w._kin_series] == [4, 4]
+    # the results stay a few lines; the series that cannot be fitted share one line
+    import fitting
+    text = series_widgets.fit_text([(f'sample{k}', fitting.fit('exp1', [1.0], [1.0])) for k in range(6)], 'min')
+    assert text.count('<br>') == 0 and 'Not fitted - sample0, sample1, sample2, sample3 and 2 more: 1 point:' in text
+    w.close()

@@ -597,6 +597,9 @@ def file_key(t):
     return f'{k} · Ex ≈{5 * round(ex / 5):g}' if ex else k
 
 
+_UNNAMED = re.compile(r'sample\s*\d*', re.I)               # the Cary's own scan names: Sample1, sample4, ...
+
+
 def _groups(keys):
     """The keys, in order of first appearance, when they really group the scans: several keys, one that comes back,
     and on average two scans or more each (a titration whose scans are named by their pH, with one pH measured twice,
@@ -618,6 +621,18 @@ def series_of(traces):
     traces = list(traces)
     by_scan = _groups([trace_key(t) for t in traces])
     by_file = _groups([file_key(t) for t in traces])
+    # a scan name that says nothing goes by its file name: the instrument's own numbering ('sample4'), or a name met
+    # only once - when the scans of two folders are open together, a run of one scan a file next to multi-cell runs
+    seen = {}
+    for t in traces:
+        seen[trace_key(t)] = seen.get(trace_key(t), 0) + 1
+    mute = lambda t: seen[trace_key(t)] == 1 or (getattr(t, 'count', 1) == 1 and bool(_UNNAMED.fullmatch(t.name.strip())))
+    named = [t for t in traces if not mute(t)]
+    if named and len(named) < len(traces) and _groups([trace_key(t) for t in named]):
+        mixed = lambda t: file_key(t) if mute(t) else trace_key(t)
+        keys = _groups([mixed(t) for t in traces])
+        if keys:
+            return keys, mixed
     if by_scan and by_file:
         files_of = {}
         for t in traces:
@@ -827,9 +842,16 @@ def average_replicates(x, y):
 
 def clock_mismatches(rows, tolerance=None):
     """Spectra whose time in the file name disagrees with when the instrument collected them. rows: (trace, minutes
-    from the name). The clock is lined up with the names by the median offset (the names count from the mixing,
-    the clock from the first scan); a point more than `tolerance` minutes off (default: 2 min or 10 % of the run,
-    the larger) is listed as (trace, name minutes, clock minutes)."""
+    from the name[, ...][, series]). Each series is checked on its own (runs on other days have other clocks): its
+    clock is lined up with the names by the median offset (the names count from the mixing, the clock from the first
+    scan); a point more than `tolerance` minutes off (default: 2 min or 10 % of the run, the larger) is listed as
+    (trace, name minutes, clock minutes)."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(r[-1] if len(r) > 2 else None, []).append((r[0], r[1]))
+    if len(groups) > 1:
+        return [m for g in groups.values() for m in clock_mismatches(g, tolerance)]
+    rows = next(iter(groups.values()), [])
     pts = [(t, float(v), (t.collected - min(r[0].collected for r in rows if r[0].collected is not None)).total_seconds() / 60)
            for t, v in rows if v is not None and getattr(t, 'collected', None) is not None]
     if len(pts) < 3:

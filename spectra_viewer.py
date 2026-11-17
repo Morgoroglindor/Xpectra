@@ -407,7 +407,9 @@ def energy_axis(c, unit):
 
 def fit_legend(c, ax, leg, size, smallest=5.0):
     """A legend larger than its graph (many spectra, long names, panels side by side): its text smaller until it fits,
-    down to `smallest` pt; size (the Legend size) is the largest it gets."""
+    down to `smallest` pt; size (the Legend size) is the largest it gets. It never takes room from the graph: the
+    layout leaves it out (else a long legend squeezes the plot to a strip)."""
+    leg.set_in_layout(False)
     try:
         r = c.fig.canvas.get_renderer()
         box, lb = ax.get_window_extent(r), leg.get_window_extent(r)
@@ -620,6 +622,9 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(lambda _c=False, d=d: self.step_cursor(d))
         nm.addAction(A['reset'])
         nm.addSeparator(); nm.addAction(A['prev']); nm.addAction(A['next'])
+        nm.addSeparator()
+        for label, key, d in (('&Previous series', 'Ctrl+PgUp', -1), ('Next &series', 'Ctrl+PgDown', 1)):
+            a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(lambda _c=False, d=d: self.step_series(d))
         vm = self.menuBar().addMenu('&View')
         self.theme_menu = theme.add_menu(self, vm)
         vm.addAction(A['theme'])
@@ -1259,7 +1264,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.k_results = QtWidgets.QLabel(); self.k_results.setWordWrap(True)
         self.k_results.setTextFormat(QtCore.Qt.TextFormat.RichText)
         self.k_results.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
-        kl.addWidget(self.k_results)
+        self.k_results.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop | QtCore.Qt.AlignmentFlag.AlignLeft)
+        box = QtWidgets.QScrollArea(); box.setWidget(self.k_results); box.setWidgetResizable(True)
+        box.setFrameShape(QtWidgets.QFrame.Shape.NoFrame); box.setMaximumHeight(118)
+        box.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        box.setToolTip('The fits in short (every number: the Fit results tab below the plot)')
+        self.k_results_box = box
+        kl.addWidget(box)
         vs.addWidget(kw)
         self.k_tabs = QtWidgets.QTabWidget()
         self.kin_table = QtWidgets.QTableWidget(0, 3)
@@ -1383,7 +1394,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                     child.setData(0, ROLE_TRACE, t)
                     child.setFlags(child.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
                     derived = (isinstance(t, cary_reader.Column) and t.absorbance   # the run's own time traces: off
-                               or getattr(t, 'channel_off', False))                 # a JASCO's HT and Abs channels too
+                               or getattr(t, 'channel_off', False)                  # a JASCO's HT and Abs channels too
+                               or getattr(t, 'baseline', False))                    # the baselines stored in a .BSW too
                     child.setCheckState(0, QtCore.Qt.CheckState.Unchecked if derived else QtCore.Qt.CheckState.Checked)
                     child.setIcon(0, swatch(self.colors[id(t)]))
                     child.setToolTip(0, 'Double-click the colour to change it')
@@ -1550,9 +1562,10 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             else:
                 stack.extend(it.child(k) for k in range(it.childCount() - 1, -1, -1))
 
-    def all_traces(self, ticked_only=True, for_plot=True, any_experiment=False):
+    def all_traces(self, ticked_only=True, for_plot=True, any_experiment=False, series=True):
         """The spectra of the list; for_plot: without hidden blanks and only those of the experiment tab open
-        (any_experiment: of every tab - quantum yield and inner filter pair fluorescence with UV-vis)."""
+        (any_experiment: of every tab - quantum yield and inner filter pair fluorescence with UV-vis), and of the series
+        chosen in the bar (series=False: of all)."""
         out = []
         for ch in self._leaves():
             t = ch.data(0, ROLE_TRACE)
@@ -1564,6 +1577,12 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                 continue
             if not ticked_only or ch.checkState(0) == QtCore.Qt.CheckState.Checked:
                 out.append(t)
+        pick = self.picked_series() if for_plot and series and ticked_only and not any_experiment else None
+        if pick is not None:
+            scans = [t for t in out if not t.is_blank]
+            keys, key_of = spectra.series_of(scans)
+            if pick in keys:
+                out = [t for t in scans if key_of(t) == pick]
         return out
 
     def column_name(self, col, cols):
@@ -1898,6 +1917,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
     def redraw_now(self):
         if not hasattr(self, 'kin_plot'):
             return
+        self.refresh_series()
         traces = self.all_traces()
         n_all = len(self.all_traces(ticked_only=False, for_plot=False))
         self.st_files.setText(f'{len(self.files)} files · {len(traces)} of {n_all} spectra shown' if self.files else '')
@@ -2490,6 +2510,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
     def kinetics_rows(self, traces):
         """The rows of the Kinetics tab: spectra with x inside the interval (without an x: kept, listed last)."""
         source, key = self.k_var.state()
+        traces = [t for t in traces if not t.is_blank]
         rows = spectra.kinetics(traces, self.kinetics_wavelengths(), self.kin_options(), source, self.k_win.value(), key)
         f = self._time_factor(traces)
         if f != 1:
@@ -2504,7 +2525,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         if not traces or spectra.resolve_source(traces, source) != 'name':
             return []
         f = self._time_factor(traces) or 1
-        return spectra.clock_mismatches([(r[0], None if r[1] is None else r[1] / f) for r in rows])
+        return spectra.clock_mismatches([(r[0], None if r[1] is None else r[1] / f, r[3]) for r in rows])
 
     def set_eps_reference(self, t):
         """The spectrum the worked-out ε come from (None: the earliest of the series), e.g. a pure standard."""
@@ -2608,8 +2629,11 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self._kin_series = series
         self._kin_unit = unit
         if canvas is None:
-            self.k_results.setText(f"<span style='color:{theme.T['text']}'>"
-                                   f"{series_widgets.fit_text(self._kin_fits, unit)}</span>")
+            text = series_widgets.fit_text(self._kin_fits, unit)
+            self.k_results.setText(f"<span style='color:{theme.T['text']}'>{text}</span>")
+            self.k_results_box.setVisible(bool(text))
+            lines = text.count('<br>') + 1 if text else 0
+            self.k_results_box.setFixedHeight(min(118, 8 + 21 * lines) if text else 0)
             self._fill_fit_table(self._kin_fits, unit)
         if ax_res is not None and (timed or cols):
             ax_res.set_xlabel(xlab)
@@ -3182,7 +3206,8 @@ l (cm) typed beside them. <b>Axis on top</b> (Text &amp; axes): energy (eV) or w
 <b>Stokes shift</b> (Analysis menu): each emission spectrum against an absorption spectrum - Δλ, Δν̃ (cm⁻¹), ΔE (eV).
 <b>File &gt; Save for a journal</b>: the plot at a single / 1.5 / double column width of the journal last chosen in
 Figure for publication. <b>Folding panels</b>: the arrow at the edge of the settings, the title over a table, or
-View &gt; Settings panel / Tables under the plots (Ctrl+Alt+P, Ctrl+Alt+T). Files that cannot be opened are listed
+View &gt; Settings panel / Tables under the plots (Ctrl+Alt+P, Ctrl+Alt+T). <b>Series</b> (above the tabs): all the series, or
+one at a time - the arrows, or Ctrl+PgUp / Ctrl+PgDown, cycle through them (NaOH, KOH, …). Files that cannot be opened are listed
 under the file list.
 <br><br><b>The y axis of each graph</b>: with two graphs, the Y slider on the left moves the top one and the one on the right the
 bottom one (with more, the right one the last, and a list chooses for the left one); double-click to the left of a graph (its numbers or title) for its y title, limits, ticks and scale.

@@ -3,7 +3,7 @@
 #define AppName "Xpectra"
 ; the version comes from version.py (BUILD_INSTALLER.bat passes /DAppVersion=...); this is only the fallback
 #ifndef AppVersion
-#define AppVersion "0.15.1"
+#define AppVersion "0.15.2"
 #endif
 #define AppExe "Xpectra.exe"
 

@@ -335,3 +335,26 @@ def test_series_from_the_file_names(tmp_path):
         p.write_bytes(make_dsw([(str(v), *spectrum(530, 0.5), '11/8/2026 7:50:10 PM')]))
         ph += cary_reader.read(str(p)).traces
     assert spectra.series_names(ph) == [None]
+
+
+def test_folders_opened_together(tmp_path):
+    """Multi-cell runs whose scans name the series (NaOH, KOH) next to a run of one scan a file numbered by the
+    instrument (sample4, sample5, ...): the second goes by its file name, and each run's clock is checked on its own."""
+    from conftest import make_dsw
+    tr = []
+    for k, t in enumerate((0, 10, 20)):
+        p = tmp_path / f'50_950_t{t}min_.BSW'
+        p.write_bytes(make_dsw([(b, *spectrum(530, 0.2 + 0.2 * k), f'11/8/2026 8:{10 * k:02d}:00 PM') for b in ('NaOH', 'KOH')]))
+        tr += cary_reader.read(str(p)).traces
+    for k, t in enumerate((5, 10, 15, 20)):
+        p = tmp_path / f'rx_malonaBeet_NH3_{t}_min.DSW'
+        p.write_bytes(make_dsw([(f'sample{4 + k}', *spectrum(530, 0.1 * k), f'11/2/2026 9:{5 * k:02d}:00 PM')]))
+        tr += cary_reader.read(str(p)).traces
+    p = tmp_path / 'HBt_MeCN_DBU.DSW'                                    # sample4 again, in a file with no time
+    p.write_bytes(make_dsw([('sample4', *spectrum(530, 0.5), '11/16/2026 4:37:00 PM')]))
+    tr += cary_reader.read(str(p)).traces
+    keys, key_of = spectra.series_of(tr)
+    assert keys == ['NaOH', 'KOH', 'rx_malonaBeet_NH3', 'HBt_MeCN_DBU']
+    rows = spectra.kinetics(tr, [530], spectra.Options())
+    assert [r[1] for r in rows if r[3] == 'rx_malonaBeet_NH3'] == [5, 10, 15, 20]
+    assert spectra.clock_mismatches([(r[0], r[1], r[3]) for r in rows]) == []      # (days apart: not one clock)

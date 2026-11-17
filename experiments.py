@@ -7,10 +7,11 @@ figures, reports and exports all use them. Each tab keeps its own axis titles, a
 cursor. The kinds of a tab share its x axis (nm; cm⁻¹; 2θ) and are drawn as panels; the Show boxes beside the tabs leave
 some of them out.
 """
-from PyQt6 import QtWidgets
+from PyQt6 import QtCore, QtWidgets
 
 import cary_reader
 import i18n
+import spectra
 
 GROUPS = (('UV-vis', ('absorbance', 'fluorescence', 'cd')), ('Infrared', ('ir', 'raman')), ('X-ray', ('xrd',)))
 KIND_NAMES = {'absorbance': 'Absorbance', 'fluorescence': 'Fluorescence', 'cd': 'CD', 'ir': 'IR', 'raman': 'Raman',
@@ -60,8 +61,60 @@ class ExperimentTabs:
             self.kind_boxes[k] = b
             kh.addWidget(b)
         self.kind_row.setVisible(False)
-        h.addWidget(self.exp_tabs); h.addWidget(self.kind_row); h.addStretch(1)
+        # the series of the spectra open (NaOH, KOH, ... or reacao / controle): all, or one at a time
+        self.series_row = QtWidgets.QWidget()
+        sh = QtWidgets.QHBoxLayout(self.series_row); sh.setContentsMargins(16, 0, 0, 0); sh.setSpacing(4)
+        sh.addWidget(QtWidgets.QLabel(i18n.tr('Series:')))
+        self.series_pick = QtWidgets.QComboBox()
+        self.series_pick.setToolTip('Show every series, or one of them (Ctrl+PgUp / Ctrl+PgDown cycle through them):\n'
+                                    'the plots, the peak table and the Analysis tab follow it')
+        self.series_pick.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.series_pick.currentIndexChanged.connect(lambda *_: self.redraw())
+        prev_b, next_b = QtWidgets.QToolButton(), QtWidgets.QToolButton()
+        prev_b.setArrowType(QtCore.Qt.ArrowType.LeftArrow); next_b.setArrowType(QtCore.Qt.ArrowType.RightArrow)
+        prev_b.setToolTip('The previous series (Ctrl+PgUp)'); next_b.setToolTip('The next series (Ctrl+PgDown)')
+        prev_b.clicked.connect(lambda: self.step_series(-1)); next_b.clicked.connect(lambda: self.step_series(1))
+        for x in (prev_b, self.series_pick, next_b):
+            sh.addWidget(x)
+        self.series_row.setVisible(False)
+        h.addWidget(self.exp_tabs); h.addWidget(self.kind_row); h.addWidget(self.series_row); h.addStretch(1)
         return w
+
+    # ---------------------------------------------------------------------------------------- one series at a time
+    def picked_series(self):
+        """The series chosen in the bar, or None for all."""
+        return self.series_pick.currentData() if hasattr(self, 'series_pick') else None
+
+    def refresh_series(self):
+        """The series list of the bar from the ticked spectra of the tab open (shown when there are two or more)."""
+        scans = [t for t in self.all_traces(series=False) if not t.is_blank]
+        keys, key_of = spectra.series_of(scans) if scans else ([None], None)
+        if keys == [None]:
+            keys = []
+        else:                                               # the runs first, then the spectra on their own
+            n = {}
+            for t in scans:
+                n[key_of(t)] = n.get(key_of(t), 0) + 1
+            keys = sorted(keys, key=lambda k: n.get(k, 0) < 2)
+        have = [self.series_pick.itemData(i) for i in range(1, self.series_pick.count())]
+        if keys != have:
+            cur = self.picked_series()
+            self.series_pick.blockSignals(True)
+            self.series_pick.clear()
+            self.series_pick.addItem(i18n.tr('all'), None)
+            for k in keys:
+                self.series_pick.addItem(str(k), k)
+            self.series_pick.setCurrentIndex(keys.index(cur) + 1 if cur in keys else 0)
+            self.series_pick.blockSignals(False)
+        self.series_row.setVisible(bool(keys))
+
+    def step_series(self, d):
+        """The next (d = 1) or previous (-1) series, round through 'all'."""
+        self.refresh_series()
+        n = self.series_pick.count()
+        if n > 1:
+            self.series_pick.setCurrentIndex((self.series_pick.currentIndex() + d) % n)
+
 
     # ---------------------------------------------------------------------------------------- which tabs
     def experiments_present(self):

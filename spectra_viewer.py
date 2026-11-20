@@ -606,6 +606,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         a = m.addAction('Export each &series to its own CSV…'); a.triggered.connect(self.export_series)
         a = m.addAction('Export the &map…'); a.triggered.connect(self.export_map)
         a = m.addAction('Export the fit &results…'); a.triggered.connect(self.export_fits)
+        a = m.addAction('Send to the lab &notebook…'); a.setToolTip('Upload the open files to their samples in the lab notebook')
+        a.triggered.connect(lambda: __import__('notebook_client').send_files(self, list(dict.fromkeys(f.path for f in self.files)), 'Xpectra', 'spectrum'))
         m.addAction(A['figure'])
         a = m.addAction("Save the Map's &series plot…"); a.triggered.connect(self.save_series_figure)
         a = m.addAction('Figure for &publication…'); a.setShortcut('Ctrl+Shift+S'); a.triggered.connect(self.open_figure_editor)
@@ -3348,7 +3350,16 @@ def main(argv=None):
     argv = sys.argv if argv is None else argv
     applog.setup()
     app = theme.make_app(argv, APP_NAME)
-    w = MainWindow([a for a in argv[1:] if not a.startswith('-')])
+    import notebook_client                                   # "Open in Xpectra" on the lab notebook: xpectra://open?…
+    paths = []
+    for a in argv[1:]:
+        if notebook_client.is_link(a):
+            p = notebook_client.open_link(a)
+            if p:
+                paths.append(p)
+        elif not a.startswith('-'):
+            paths.append(a)
+    w = MainWindow(paths)
     w.show()
     return app.exec()
 

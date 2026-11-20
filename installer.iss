@@ -84,6 +84,12 @@ Root: HKA; Subkey: "Software\Classes\UVViewer.dsw"; ValueType: none; Flags: dele
 Root: HKA; Subkey: "Software\Classes\.bsw\OpenWithProgids"; ValueType: none; ValueName: "UVViewer.bsw"; Flags: deletevalue
 Root: HKA; Subkey: "Software\Classes\UVViewer.bsw"; ValueType: none; Flags: deletekey
 
+; "Open in Xpectra" on the lab notebook's pages (xpectra://open?server=…&dataset=…)
+Root: HKA; Subkey: "Software\Classes\xpectra"; ValueType: string; ValueData: "URL:Xpectra (lab notebook)"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\xpectra"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\xpectra\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\xpectra\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+
 [InstallDelete]
 ; the pieces of "Spectra viewer" 0.3-0.12 (the program is called Xpectra since 0.13)
 Type: files; Name: "{app}\SpectraViewer.exe"

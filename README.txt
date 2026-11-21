@@ -161,6 +161,9 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.16.1: notebook links (xpectra://) open files only from the notebook this computer is connected to: a link
+    naming another server is refused, never followed, so it cannot collect the access key; the connection
+    accepts https:// addresses only (http:// for this PC). 0.16.0: send to the lab notebook, open xpectra:// links.
   0.15.2: stored baselines start unticked (drawn only on purpose, never a kinetics point). Series bar above the
     tabs: all, or one series at a time (Ctrl+PgUp / Ctrl+PgDown; all_traces(series=...)). Two folders open
     together: an instrument-numbered scan name (sample4, one scan a file) or a name met once goes by its file name

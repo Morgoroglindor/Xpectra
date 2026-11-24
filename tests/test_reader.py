@@ -358,3 +358,15 @@ def test_folders_opened_together(tmp_path):
     rows = spectra.kinetics(tr, [530], spectra.Options())
     assert [r[1] for r in rows if r[3] == 'rx_malonaBeet_NH3'] == [5, 10, 15, 20]
     assert spectra.clock_mismatches([(r[0], r[1], r[3]) for r in rows]) == []      # (days apart: not one clock)
+
+
+def test_plain_table_of_emission_is_fluorescence(tmp_path):
+    """A two-column export whose header says Intensity (or Emission, counts, CPS) is a fluorescence spectrum: λmax is
+    its maximum, not the absorbance cutoff's."""
+    rows = ''.join(f'{x},{100 * 2.718281828 ** (-((x - 522) / 16) ** 2):.3f}\n' for x in range(450, 650))
+    p = tmp_path / 'emission.csv'
+    p.write_text('Wavelength (nm),Intensity\n' + rows)
+    t = cary_reader.read(str(p)).traces[0]
+    assert t.kind == 'fluorescence' and t.x_label == 'Wavelength (nm)'
+    p.write_text('Wavelength (nm),Abs\n' + rows)
+    assert cary_reader.read(str(p)).traces[0].kind == 'absorbance'

@@ -455,6 +455,16 @@ _TIME_HEAD = re.compile(r'^\s*(tempo|time|t\b|t_|min|minutes?|hora|hours?|h\b|se
 _WL_HEAD = re.compile(r'lambda|λ|comprimento|wavelength|wl\b|\bnm\b|_nm\b|\(nm\)', re.I)
 
 
+_FLUOR_HEAD = re.compile(r'intensit|emiss|fluor|\bcounts?\b|\bcps\b|\bPL\b|photolum', re.I)
+
+
+def _y_info(head, heads):
+    """A plain table's column: fluorescence when the table says so in its headers (Intensity, Emission, counts, CPS,
+    PL), else absorbance, as before."""
+    if any(_FLUOR_HEAD.search(h or '') for h in heads):
+        return {'Data mode': 'Fluorescence', 'Y Mode': 'Intensity (a.u.)'}
+    return {'Y Mode': 'Abs'}
+
 def _time_factor(header):
     """Minutes per unit of a time column, from its header: tempo_min / time (h) / t_s."""
     h = header.lower()
@@ -553,7 +563,7 @@ def _table_rows(rows, comma, path, lines):
                 for k, h in enumerate(head[1:], 1)]
         return TableFile(path, cols, lines[:200])
     if _WL_HEAD.search(first):
-        return [Trace(h or f'column {k}', a[:, 0].copy(), a[:, k], [], {'X Mode': first, 'Y Mode': 'Abs'})
+        return [Trace(h or f'column {k}', a[:, 0].copy(), a[:, k], [], {'X Mode': first, **_y_info(h, head[1:])})
                 for k, h in enumerate(head[1:], 1)]
     raise ValueError(f'Not a Cary file, and the first column ("{first}") is neither time (tempo_min, time) '
                      'nor wavelength (wavelength_nm, lambda)')

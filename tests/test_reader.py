@@ -370,3 +370,20 @@ def test_plain_table_of_emission_is_fluorescence(tmp_path):
     assert t.kind == 'fluorescence' and t.x_label == 'Wavelength (nm)'
     p.write_text('Wavelength (nm),Abs\n' + rows)
     assert cary_reader.read(str(p)).traces[0].kind == 'absorbance'
+
+
+def test_shimadzu_uvprobe_spc(tmp_path):
+    """UVProbe's .spc is an OLE file (not the Galactic SPC): x and y as doubles in DataSpectrumStorage/Data, the
+    measuring mode in the method's text pages, the collection time in DataSetHeaderInfo. Checked on real UV-1800 files
+    (Desktop\rearquivoshimadzu, when present)."""
+    import glob
+    real = sorted(glob.glob(r'C:/Users/alexa/Desktop/rearquivoshimadzu/*.spc'))
+    if not real:
+        pytest.skip('no UVProbe files here')
+    f = cary_reader.read(real[0])
+    t = f.traces[0]
+    assert t.kind == 'absorbance' and t.y_label == 'Abs' and len(t.x) == 201
+    assert t.x.min() == 200 and t.x.max() == 400 and t.info['Instrument'] == 'UV-1800 Series'
+    assert t.collected is not None and t.collected.year == 2026
+    x, y = t.sorted()
+    assert 270 < x[(x > 250)][np.argmax(y[x > 250])] < 300                     # tryptophan's band

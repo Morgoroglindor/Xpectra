@@ -5,6 +5,7 @@ other_formats.py - infrared, Raman and X-ray diffraction files, as Traces of kin
     PerkinElmer     .sp (Spectrum, the binary file) and its .asc export: IR, and UV-vis from a Lambda
     JCAMP-DX        .dx .jdx (infrared, Raman, UV-vis): plain, and the compressed forms (PAC, SQZ, DIF, DUP)
     Thermo          .spc (Galactic / GRAMS, new format), .spa (OMNIC)
+    Shimadzu        .spc of UVProbe (UV-1800, UV-2600, ...: an OLE file, not the Galactic format)
     Bruker OPUS     .0, .1, ... (FT-IR; the file name ends in a number): absorbance, else the sample's single channel
     Renishaw WiRE   .wdf (Raman): one spectrum, or a series / map as one spectrum each
     X-ray           .xrdml (PANalytical), .ras .rasx (Rigaku), .uxd .brml (Bruker)
@@ -453,6 +454,8 @@ def read_spc(path):
     and a block per spectrum, each with a 32-byte header."""
     with open(path, 'rb') as fh:
         b = fh.read()
+    if b.startswith(OLE_MAGIC):                             # Shimadzu UVProbe's own .spc: another format, same name
+        return read_uvprobe(path)
     if len(b) < 256:
         raise ValueError(f'{os.path.basename(path)}: too short for an SPC file')
     flags, version, exper, exp = b[0], b[1], b[2], struct.unpack_from('<b', b, 3)[0]
@@ -840,4 +843,54 @@ def read_wdf(path):
             **({'Spectra in file': f'{count} (the first {MAX_WDF_SPECTRA} shown)'} if have > MAX_WDF_SPECTRA else {})}
     traces = [trace_of(path, stem if have == 1 else f'{stem} #{i + 1}', x, ys[i], kind, 'Intensity (counts)', x_mode, info)
               for i in range(min(have, MAX_WDF_SPECTRA))]
+    return file_of(path, traces)
+
+
+# ------------------------------------------------------------------------------------------------ Shimadzu UVProbe
+OLE_MAGIC = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+UVPROBE_MODES = {'absorbance': 'Abs', 'transmittance': '%T', 'reflectance': '%R', 'energy': 'Energy'}
+
+
+def read_uvprobe(path):
+    """Shimadzu UVProbe .spc: an OLE compound file. Each DataStorageN/DataSetGroup/DataSetM holds the spectrum as
+    doubles (DataSpectrumStorage/Data/X Data.1, Y Data.1), the method as text pages (MethodStorage/PageTexts*:
+    'Measuring Mode: Absorbance', the instrument) and in DataSetHeaderInfo the data set name and, at byte 12, the
+    collection time as an OLE date (days since 1899-12-30)."""
+    import datetime
+    import olefile
+    traces = []
+    with olefile.OleFileIO(path) as ole:
+        sets = sorted({tuple(e[:3]) for e in ole.listdir() if len(e) > 4 and e[1] == 'DataSetGroup'
+                       and e[3] == 'DataSpectrumStorage'})
+        for st in sets:
+            base = '/'.join(st) + '/'
+            try:
+                x = np.frombuffer(ole.openstream(base + 'DataSpectrumStorage/Data/X Data.1').read(), '<f8')
+                y = np.frombuffer(ole.openstream(base + 'DataSpectrumStorage/Data/Y Data.1').read(), '<f8')
+            except OSError:
+                continue
+            n = min(len(x), len(y))
+            if n < 2:
+                continue
+            text = ''
+            for e in ole.listdir():
+                if '/'.join(e).startswith(base + 'MethodStorage/PageTexts'):
+                    text += ' | '.join(m.decode('latin-1') for m in re.findall(rb'[ -~]{2,}', ole.openstream(e).read())) + ' | '
+            pairs = {k.strip(): v for k, v in re.findall(r'([A-Za-z /().]+):\s*\|?\s*([^|]*?)\s*\|', text)}
+            mode = pairs.get('Measuring Mode', 'Absorbance').strip()
+            info = {'Instrument': pairs.get('Instrument Type', 'Shimadzu UVProbe').strip() or 'Shimadzu UVProbe',
+                    'Measuring mode': mode,
+                    **{k: v.strip() for k, v in pairs.items() if k in ('Slit Width', 'Scan Speed', 'Sampling Interval',
+                                                                       'Wavelength Range (nm.)') and v.strip()}}
+            try:
+                head = ole.openstream(base + 'DataSetHeaderInfo').read()
+                when = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=struct.unpack_from('<d', head, 12)[0])
+                info['Collection Time'] = f'{when.month}/{when.day}/{when.year} {when:%I:%M:%S %p}'
+            except (OSError, struct.error, OverflowError, ValueError):
+                pass
+            y_mode = UVPROBE_MODES.get(mode.lower(), mode or 'Abs')
+            name = _stem(path) if len(sets) == 1 else f'{_stem(path)}_{len(traces) + 1}'
+            traces.append(trace_of(path, name, x[:n], y[:n], 'absorbance', y_mode, 'Nanometers', info))
+    if not traces:
+        raise ValueError(f'{os.path.basename(path)}: a Shimadzu UVProbe file with no spectrum')
     return file_of(path, traces)

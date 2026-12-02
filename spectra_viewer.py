@@ -3224,7 +3224,7 @@ and the exports work on, and keeps its own titles, annotations, zoom and wavelen
 to low wavenumber (Graph &gt; Axes to change it), with the dips marked when it is in transmittance.
 <br><b>Corrections</b> (on IR, Raman and X-ray tabs): IR as absorbance or %T, a simple ATR correction; removing cosmic-ray
 spikes; background by rubber band, asymmetric least squares or SNIP; stripping Cu Kα₂. They reach Analysis, Map and exports.
- PerkinElmer: .sp (Spectrum) and its .asc export. Bruker OPUS (.0, .1, ...: the absorbance, else the single channel)
+ PerkinElmer: .sp (Spectrum) and its .asc export. Shimadzu UVProbe .spc (UV-1800, UV-2600, ...). Bruker OPUS (.0, .1, ...: the absorbance, else the single channel)
 and Renishaw WiRE .wdf (Raman; a series or map as one spectrum each, the first 500).
 <br><br><b>Circular dichroism</b>: JASCO .jws files (J-715, J-720, J-815) and their text exports open with a trace per
 channel: CD ticked, HT and absorbance ready to tick. CD readings above the HT limit (Display section) are masked. Peaks are

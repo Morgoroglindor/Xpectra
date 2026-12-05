@@ -161,6 +161,8 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.16.3: files move up / down in the list (arrows under it, Alt+Up / Alt+Down, right-click; move_files) or sort by name with
+    numbers in order (sort_files); the plots, legends and tables follow the list's order.
   0.16.2: Shimadzu UVProbe .spc (an OLE file, not the Galactic SPC: other_formats.read_uvprobe), checked on UV-1800 files.
   0.16.1: notebook links (xpectra://) open files only from the notebook this computer is connected to: a link
     naming another server is refused, never followed, so it cannot collect the access key; the connection

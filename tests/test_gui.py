@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import fitting
 import pytest
@@ -338,4 +340,20 @@ def test_series_one_at_a_time_and_stored_baselines_unticked(app, tmp_path):
     import fitting
     text = series_widgets.fit_text([(f'sample{k}', fitting.fit('exp1', [1.0], [1.0])) for k in range(6)], 'min')
     assert text.count('<br>') == 0 and 'Not fitted - sample0, sample1, sample2, sample3 and 2 more: 1 point:' in text
+    w.close()
+
+
+def test_move_and_sort_files(app, dsw_file):
+    import spectra_viewer
+    names = ['Trp_D2_15ul_690uL.DSW', 'Trp_D2_30ul_675uL.DSW', 'Trp_D2_5ul_700uL.DSW', 'Trp_D2_7ul_700uL.DSW']
+    w = spectra_viewer.MainWindow([dsw_file(n) for n in names])
+    order = lambda: [w.tree.topLevelItem(i).text(0) for i in range(w.tree.topLevelItemCount())]
+    assert order() == names
+    w.tree.setCurrentItem(w.tree.topLevelItem(2)); w.move_files(-1); w.move_files(-1)
+    assert order()[0] == 'Trp_D2_5ul_700uL.DSW' and [os.path.basename(f.path) for f in w.files] == order()
+    w.redraw_now()
+    assert w.all_traces()[0].path.endswith('Trp_D2_5ul_700uL.DSW')             # the plot and legend follow
+    w.move_files(-1); assert order()[0] == 'Trp_D2_5ul_700uL.DSW'               # already first
+    w.sort_files()
+    assert order() == ['Trp_D2_5ul_700uL.DSW', 'Trp_D2_7ul_700uL.DSW', 'Trp_D2_15ul_690uL.DSW', 'Trp_D2_30ul_675uL.DSW']
     w.close()

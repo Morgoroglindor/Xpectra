@@ -777,6 +777,13 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                               ('Only selected', 'Tick the selected spectra, untick the rest', self.tick_selected),
                               ('Close', 'Close the selected files (Ctrl+W)', self.close_selected)):
             b = QtWidgets.QPushButton(text); b.setToolTip(tip); b.clicked.connect(fn); row.addWidget(b)
+        for arrow, d, tip in ((QtCore.Qt.ArrowType.UpArrow, -1, 'Move the selected files up (Alt+Up)'),
+                              (QtCore.Qt.ArrowType.DownArrow, 1, 'Move the selected files down (Alt+Down)')):
+            b = QtWidgets.QToolButton(); b.setArrowType(arrow); b.setToolTip(tip)   # the order of the plots and legends
+            b.clicked.connect(lambda _=False, d=d: self.move_files(d)); row.addWidget(b)
+        for key, d in (('Alt+Up', -1), ('Alt+Down', 1)):
+            sc = QtGui.QShortcut(QtGui.QKeySequence(key), self.tree)
+            sc.activated.connect(lambda d=d: self.move_files(d))
         lay.addLayout(row)
         self.hide_blanks = QtWidgets.QCheckBox('Hide the cell blanks')
         self.hide_blanks.setToolTip('Leave the cell blanks (Cell1 Blank, …) out of plots and tables')
@@ -1517,6 +1524,49 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         else:
             self.statusBar().showMessage(f'Opened the session {os.path.basename(path)}', 6000)
 
+    def _place_files(self, items):
+        """Put the files' list items in this order (self.files follows: plots, legends, tables, exports, sessions)."""
+        cur = self.tree.currentItem()
+        open_ = {id(it): it.isExpanded() for it in items}
+        sel = [it for it in items if it.isSelected()]
+        self.tree.blockSignals(True)
+        try:
+            for it in items:
+                self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(it))
+            for k, it in enumerate(items):
+                self.tree.insertTopLevelItem(k, it)
+                it.setExpanded(open_[id(it)])
+            for it in sel:
+                it.setSelected(True)
+            if cur is not None:
+                self.tree.setCurrentItem(cur, 0, QtCore.QItemSelectionModel.SelectionFlag.NoUpdate)
+        finally:
+            self.tree.blockSignals(False)
+        order = {id(it.data(0, ROLE_TRACE)): k for k, it in enumerate(items)}
+        self.files.sort(key=lambda f: order.get(id(f), len(order)))
+        self.filter_list()
+        self.redraw()
+
+    def move_files(self, step):
+        """Move the selected files (or the current one) one place up (step -1) or down (+1) in the list."""
+        items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        chosen = {id(self._file_item(i)) for i in self.tree.selectedItems()}
+        if not chosen and self.tree.currentItem() is not None:
+            chosen = {id(self._file_item(self.tree.currentItem()))}
+        if not chosen:
+            return
+        idx = [k for k, it in enumerate(items) if id(it) in chosen]
+        if (step < 0 and idx[0] == 0) or (step > 0 and idx[-1] == len(items) - 1):
+            return
+        for k in (idx if step < 0 else reversed(idx)):
+            items[k], items[k + step] = items[k + step], items[k]
+        self._place_files(items)
+
+    def sort_files(self):
+        """The files in natural name order ('Trp_5ul' before 'Trp_15ul')."""
+        items = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        self._place_files(sorted(items, key=lambda it: natural_key(it.text(0))))
+
     def _file_item(self, item):
         while item is not None and item.parent() is not None:
             item = item.parent()
@@ -1657,6 +1707,10 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                 m.addAction('Worked-out ε from the earliest spectrum again', lambda: self.set_eps_reference(None))
             m.addAction('Bands of this spectrum…', lambda t=t: self.open_bands(t))
         m.addAction('Close the selected files', self.close_selected)
+        m.addSeparator()
+        m.addAction('Move up (Alt+Up)', lambda: self.move_files(-1))
+        m.addAction('Move down (Alt+Down)', lambda: self.move_files(1))
+        m.addAction('Sort the files by name (numbers in order: 5, 7, 15, 30)', self.sort_files)
         m.addSeparator()
         m.addAction('Show in folder', self._reveal)
         m.exec(self.tree.viewport().mapToGlobal(pos))

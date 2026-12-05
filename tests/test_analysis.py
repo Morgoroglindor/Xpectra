@@ -284,3 +284,16 @@ def test_generic_text_and_excel_tables(tmp_path):
         ws.append([w, w / 1000])
     wb.save(tmp_path / 'b.xlsx')
     assert cary_reader.read(str(tmp_path / 'b.xlsx')).traces[0].name == 'run 1'
+
+
+def test_stern_volmer_and_binding_fits():
+    import fitting
+    q = np.array([0, 5, 10, 20, 40, 80.0])
+    F = 1000 / (1 + 0.025 * q)
+    r = fitting.fit('sv', q, F)
+    assert r.ok and r.params['Ksv'][0] == pytest.approx(0.025, rel=1e-4) and r.params['F0'][0] == pytest.approx(1000, rel=1e-4)
+    c = np.array([0, 2, 5, 10, 20, 50, 100.0])
+    y = 0.1 + 0.5 * c / (8 + c)
+    r = fitting.fit('binding', c, y)
+    assert r.ok and r.params['Kd'][0] == pytest.approx(8, rel=1e-4) and r.derived()['K_a'][0] == pytest.approx(1 / 8, rel=1e-4)
+    assert 'K_SV' in fitting.fit('sv', q, F).summary('µM')

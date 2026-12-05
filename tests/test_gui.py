@@ -357,3 +357,28 @@ def test_move_and_sort_files(app, dsw_file):
     w.sort_files()
     assert order() == ['Trp_D2_5ul_700uL.DSW', 'Trp_D2_7ul_700uL.DSW', 'Trp_D2_15ul_690uL.DSW', 'Trp_D2_30ul_675uL.DSW']
     w.close()
+
+
+def test_eps_from_c0_and_the_fit_and_the_offset_note(app, dsw_file):
+    import spectra_viewer
+    from conftest import make_dsw
+    x = np.linspace(800.07, 199.95, 601)
+    paths = []
+    for t in (2, 5, 10, 20, 40, 60):                                            # A -> B, 20 µM, l = 1 cm
+        frac = np.exp(-0.05 * t)
+        y = 20e-6 * (frac * 10000 * np.exp(-((x - 430) / 30) ** 2) + (1 - frac) * 40000 * np.exp(-((x - 515) / 30) ** 2))
+        paths.append(dsw_file(f'rx_{t}_min.DSW', [('s', x, y - 0.05, '11/2/2026 8:00:00 PM')]))   # with a -0.05 offset
+    w = spectra_viewer.MainWindow(paths)
+    w.redraw_now()
+    assert w.offset_row.isVisibleTo(w) and '6 spectra sit below zero' in w.offset_note.text()
+    w.zero_offset(); w.redraw_now()
+    assert not w.offset_row.isVisibleTo(w)
+    w.tabs.setCurrentIndex(1); w.k_wls.setValue([[430, None], [515, None]]); w.k_c0.setValue(20)
+    w.k_fit.on.setChecked(True); w.k_fit.model.setCurrentIndex(w.k_fit.model.findData('exp1')); w.redraw_now()
+    eps = {wl: (s, e) for _l, wl, s, e in w._kin_eps}
+    assert eps[430][0][0] == pytest.approx(10000, rel=0.03)                     # what was put in: from the fit at t = 0
+    assert eps[515][1][0] == pytest.approx(40000, rel=0.03)                     # the product: the plateau
+    assert w.k_wls.derived_at(430) == pytest.approx(10000 * np.exp(-0.1), rel=0.03)   # (the first spectrum is at 2 min)
+    w.k_sv.setChecked(True); w.redraw_now()
+    assert w.kin_plot.ax.get_ylabel() == 'F₀ / F'
+    w.close()

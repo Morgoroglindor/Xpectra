@@ -887,3 +887,27 @@ def name_match(a, b):
     while n < min(len(a), len(b)) and a[n] == b[n]:
         n += 1
     return n
+
+
+# ------------------------------------------------------------------------------------------------ baseline offset
+OFFSET = 0.01                                               # Abs below zero that counts as an offset
+
+
+def below_zero(traces, opts, share=0.1):
+    """Absorbance spectra that sit below zero at their long-wavelength end (the last `share` of the scan, where nothing
+    should absorb): [(trace, median there, λ of that end)]. A blank or baseline that drifted leaves the whole spectrum
+    low; zeroing at that end puts it back."""
+    out = []
+    for t in traces:
+        if getattr(t, 'kind', '') != 'absorbance' or not uses_nm(t):
+            continue
+        x, y = processed(t, opts)
+        ok = np.isfinite(y)
+        if ok.sum() < 10:
+            continue
+        x, y = x[ok], y[ok]
+        n = max(3, int(len(x) * share))
+        tail = float(np.median(y[-n:]))
+        if tail < -OFFSET:
+            out.append((t, tail, float(x[-1])))
+    return out

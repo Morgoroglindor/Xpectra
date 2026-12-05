@@ -161,6 +161,10 @@ Using it
     WorksheetDialog, write_origin. trace.blank and trace.factor act in spectra._processed, so everything follows.
     fitting: 'abc' (A -> B -> C; the same function as exp2), register_custom (a parsed equation, only arithmetic and
     _FUNCS allowed), FitResult.band, information. cary_reader: read_excel, read_table for .txt / .dat, _table_rows.
+  0.17.0: ε from c₀ (Analysis > Wavelengths): A/(c₀·l) of the reference spectrum, and from a kinetics fit the ε at the
+    start (the fit at x = 0) and at the end (the plateau) in an ε tab (eps_from_fits). Stern-Volmer and 1:1 binding
+    fits (fitting 'sv', 'binding'), F₀/F plot. A note when absorbance spectra sit below zero at their long end, with
+    a one-click 'At λ' zero (spectra.below_zero, _check_offset).
   0.16.3: files move up / down in the list (arrows under it, Alt+Up / Alt+Down, right-click; move_files) or sort by name with
     numbers in order (sort_files); the plots, legends and tables follow the list's order.
   0.16.2: Shimadzu UVProbe .spc (an OLE file, not the Galactic SPC: other_formats.read_uvprobe), checked on UV-1800 files.

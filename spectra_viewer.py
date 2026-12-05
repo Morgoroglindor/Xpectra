@@ -1131,6 +1131,17 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         b.setToolTip('Add the cursor wavelength to the Analysis tab\'s list (plot, fit) and open it')
         b.clicked.connect(self._cursor_to_kinetics); crow.addWidget(b)
         pl.addLayout(crow)                                  # (with the plot: it stays when the table folds away)
+        # spectra below zero where nothing absorbs: say so, and zero them in one click
+        self.offset_row = QtWidgets.QWidget()
+        oh = QtWidgets.QHBoxLayout(self.offset_row); oh.setContentsMargins(0, 0, 0, 0)
+        self.offset_note = QtWidgets.QLabel(); self.offset_note.setStyleSheet('QLabel { color: #b35900; }')
+        self.offset_note.setWordWrap(True)
+        self.offset_btn = QtWidgets.QPushButton('Zero there')
+        self.offset_btn.setToolTip('Baseline: At λ - subtract each spectrum\'s own value at that wavelength')
+        self.offset_btn.clicked.connect(self.zero_offset)
+        oh.addWidget(self.offset_note, 1); oh.addWidget(self.offset_btn)
+        self.offset_row.setVisible(False)
+        pl.addWidget(self.offset_row)
         self.peak_table = QtWidgets.QTableWidget(0, len(PEAK_HEADER))
         self.peak_table.setHorizontalHeaderLabels(PEAK_HEADER)
         self.peak_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
@@ -1188,6 +1199,17 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.k_tunit.currentIndexChanged.connect(lambda *_: self.redraw())
         # y
         self.k_norm = QtWidgets.QCheckBox('A / A₀'); self.k_norm.setToolTip('Divide by the first point of each series')
+        self.k_sv = QtWidgets.QCheckBox('F₀ / F (Stern–Volmer plot)')
+        self.k_sv.setToolTip('The first point of each series divided by each point: against the quencher concentration it\n'
+                             'is a line of slope K_SV (fit it with Linear), or fit F itself with Stern–Volmer quenching')
+        self.k_sv.toggled.connect(lambda *_: self.redraw())
+        self.k_c0 = spin(0, 1e7, 0, 1, 3, ' µM', 110)
+        self.k_c0.setSpecialValueText('not given')
+        self.k_c0.setToolTip('The concentration of the absorbing compound at the start (µM): ε = A / (c₀·l).\n'
+                             'Without a typed ε, every wavelength then gets one from the reference spectrum (the first,\n'
+                             'or right-click > Use for the worked-out ε); with a kinetics fit, the ε tab gives ε of what\n'
+                             'is there at the start (the fit at x = 0) and at the end (the fit\'s plateau, full conversion)')
+        self.k_c0.valueChanged.connect(lambda *_: self.redraw())
         self.k_norm.toggled.connect(lambda *_: self.redraw())
         self.k_conc = QtWidgets.QCheckBox('As concentration (µM)')
         self.k_conc.setToolTip('Plot (and fit) c = A / (ε·l) in µM, with the ε typed for each wavelength (Beer-Lambert)')
@@ -1236,9 +1258,10 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         b_inc.clicked.connect(self.include_all_points)
         sections = (
             ('Wavelengths', True, [('', self.k_wls), ('', b_cur), ('', b_pk), ('Average over', self.k_win),
-                                    ('Values from', self.k_signal)]),
+                                    ('Values from', self.k_signal),
+                                    ('c₀ (for ε)', self.k_c0)]),
             ('x axis', True, [('x', self.k_var), ('Only from', pair(self.k_lo, self.k_hi)), ('Time in', self.k_tunit)]),
-            ('y axis', True, [('', self.k_norm), ('', self.k_conc), ('Path length', self.k_path)]),
+            ('y axis', True, [('', self.k_norm), ('', self.k_sv), ('', self.k_conc), ('Path length', self.k_path)]),
             ('Plot', True, [('Plot shape', self.k_aspect), ('', self.k_lines), ('', self.k_avg), ('', self.k_band)]),
             ('Points and fit tools', True, [('', self.k_mask), ('', b_inc), ('', b_arr), ('', b_rate), ('', b_cmp),
                                             ('', b_glob)]))
@@ -1292,6 +1315,15 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
             tb.horizontalHeader().setStretchLastSection(True)
         self.k_tabs.addTab(self.kin_table, 'Data')
         self.k_tabs.addTab(self.k_fit_table, 'Fit results')
+        self.k_eps_table = QtWidgets.QTableWidget(0, 3)
+        self.k_eps_table.verticalHeader().setVisible(False); self.k_eps_table.setAlternatingRowColors(True)
+        self.k_eps_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.k_eps_table.horizontalHeader().setStretchLastSection(True)
+        self.k_eps_table.setToolTip('ε from the fitted kinetics and c₀ (y axis in absorbance, Values from the spectra):\n'
+                                    'at the start, A(x = 0) / (c₀·l) - what was put in, even when the first spectrum was '
+                                    'taken later;\nat the end, the plateau A(x → ∞) / (c₀·l) - the product, when all of '
+                                    'it is converted. ± from the fit\'s 95 % band.')
+        self.k_tabs.addTab(self.k_eps_table, 'ε')
         self.kin_bottom = Fold(self.k_tabs, 'Data and fit results')
         vs.addWidget(self.kin_bottom)
         vs.setSizes([560, 220])
@@ -2092,7 +2124,28 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         if canvas is None:
             self._fill_peak_table(rows)
             self._axes_from_plot()
+            self._check_offset(traces, opts)
         return rows
+
+    def _check_offset(self, traces, opts):
+        """The note over the peak table when spectra sit below zero at their long-wavelength end (and no baseline is
+        set): how many, how far, and a button that zeroes them there."""
+        low = [] if opts.baseline not in ('', 'none') or opts.deriv or opts.normalize else spectra.below_zero(traces, opts)
+        if low:
+            wl = min(w for _t, _v, w in low)
+            worst = min(low, key=lambda r: r[1])
+            self._offset_wl = round(wl - 2)
+            self.offset_note.setText(
+                f'⚠ {len(low)} spectr{"um sits" if len(low) == 1 else "a sit"} below zero where nothing should absorb '
+                f'(down to {worst[1]:.3f} Abs near {worst[2]:.0f} nm, {worst[0].label}): a baseline or blank offset.')
+            self.offset_btn.setText(f'Zero at {self._offset_wl:g} nm')
+        self.offset_row.setVisible(bool(low))
+
+    def zero_offset(self):
+        """Baseline 'At λ' at the long-wavelength end found by _check_offset."""
+        self.base_mode.setCurrentIndex(self.base_mode.findData('point'))
+        self.zero_wl.setValue(getattr(self, '_offset_wl', self.zero_wl.value()))
+        self.redraw()
 
     def _draw_group(self, ax, traces, opts, lo, hi, label_peaks):
         """Spectra of one kind on one axis: overlaid, normalised or stacked; masked parts faint; peaks marked.
@@ -2589,6 +2642,42 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         self.statusBar().showMessage('Worked-out ε: from ' + (t.name if t is not None else 'the earliest spectrum'), 6000)
         self.redraw()
 
+    EPS_MODELS = ('exp1', 'exp1_0', 'exp2', 'second', 'abc')     # kinetics with a start and an end
+
+    def eps_from_fits(self, fits, lab_wl):
+        """[(series, λ, (ε start, ±), (ε end, ±))] from each fitted kinetics and c₀: A(0) / (c₀·l) and the plateau
+        A(x → ∞) / (c₀·l); ± from the 95 % band of the fit (/1.96). Empty without c₀ or a kinetics fit."""
+        c0, l = self.k_c0.value() * 1e-6, self.k_path.value()
+        if c0 <= 0 or l <= 0 or self.kin_options().deriv:
+            return []
+        out = []
+        for lab, r in fits:
+            if not r.ok or r.model not in self.EPS_MODELS or lab not in lab_wl:
+                continue
+            ends = np.array([0.0, 1e9])
+            ys = r.curve(ends)
+            band = r.band(ends) if hasattr(r, 'band') else None
+            err = band / 1.96 if band is not None else [math.nan, math.nan]
+            vals = [(float(ys[i]) / (c0 * l), float(err[i]) / (c0 * l)) for i in range(2)]
+            out.append((lab, lab_wl[lab], vals[0], vals[1]))
+        return out
+
+    def _fill_eps_table(self, fits, lab_wl):
+        rows = self.eps_from_fits(fits, lab_wl)
+        t = self.k_eps_table
+        t.setColumnCount(4)
+        t.setHorizontalHeaderLabels(['Series', 'λ', 'ε at the start (M⁻¹cm⁻¹)', 'ε at the end (M⁻¹cm⁻¹)'])
+        t.setRowCount(len(rows))
+        def fmt(v):                                         # below zero: the fit does not describe that end
+            text = f'{v[0]:.0f}' + (f' ± {v[1]:.0f}' if v[1] == v[1] else '')
+            return text + ('   ⚠ below zero: the fit does not hold there' if v[0] < 0 else '')
+        for i, (lab, wl, s, e) in enumerate(rows):
+            for j, text in enumerate((lab, f'{wl:g}', fmt(s), fmt(e))):
+                t.setItem(i, j, QtWidgets.QTableWidgetItem(text))
+        t.resizeColumnsToContents()
+        self.k_tabs.setTabText(self.k_tabs.indexOf(t), f'ε ({len(rows)})' if rows else 'ε')
+        self._kin_eps = rows
+
     def _derive_eps(self, wls, timed):
         """ε at the wavelengths without a typed one, from the first typed ε and one spectrum - the one chosen with
         right-click > Use for the worked-out ε, else the earliest (at the start of a reaction, only what was put in):
@@ -2600,7 +2689,17 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         if ref is not None and any(ref is t for f in self.files for t in f.entries):
             x, y = spectra.processed(ref, self.kin_options())
             first = (ref, None, [spectra.abs_at(x, y, wl, self.k_win.value()) for wl in wls], None)
-        if typed and first is not None and self.kin_options().deriv == 0:
+        c0, l = self.k_c0.value() * 1e-6, self.k_path.value()
+        if not typed and c0 > 0 and l > 0 and first is not None and self.kin_options().deriv == 0:
+            for j, wl in enumerate(wls):                    # ε = A / (c₀·l) of the reference spectrum
+                a = first[2][j]
+                if a is not None and np.isfinite(a):
+                    out[wl] = a / (c0 * l)
+            which = (f'the first spectrum, {first[0].file_name} ({first[1]:g})' if first[1] is not None else
+                     f'{first[0].file_name} · {first[0].name}')
+            note = (f'Worked out: ε = A / (c₀·l) of {which}, c₀ = {self.k_c0.value():g} µM, l = {l:g} cm. '
+                    'For a kinetics, the ε tab under the plot has it from the fit at the start and at the end.')
+        elif typed and first is not None and self.kin_options().deriv == 0:
             j0, wl0, e0 = typed[0]
             a0 = first[2][j0]
             if a0 and np.isfinite(a0) and abs(a0) > 1e-6:
@@ -2626,7 +2725,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         rows = self.kinetics_rows(traces) if wls else []
         timed = [r for r in rows if r[1] is not None]
         units = list(dict.fromkeys(spectra.y_label(t, self.kin_options()) for t in traces)) or ['Abs']
-        ylab = ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
+        ylab = 'F₀ / F' if self.k_sv.isChecked() else ' / '.join(units) + (' / first point' if self.k_norm.isChecked() else '')
         if self.k_conc.isChecked() and not self.k_norm.isChecked():
             ylab = 'Concentration (µM)'
         xlab = self.k_xlabel(traces) if traces or not cols else 'Time (min)'
@@ -2634,12 +2733,16 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         derived = self._derive_eps(wls, timed)
         series, k = [], 0                                   # the lines on the left axis: they are what gets fitted
         no_eps, errors, n_avg = [], {}, 0
+        lab_wl = {}
         for name in groups:
             sel = [r for r in timed if r[3] == name]
             for j, wl in enumerate(wls):
                 t = np.array([r[1] for r in sel], float)
                 a = np.array([r[2][j] for r in sel], float)
-                if self.k_norm.isChecked() and len(a) and a[0] != 0 and a[0] == a[0]:
+                if self.k_sv.isChecked() and len(a) and a[0] == a[0]:
+                    with np.errstate(divide='ignore', invalid='ignore'):
+                        a = a[0] / a
+                elif self.k_norm.isChecked() and len(a) and a[0] != 0 and a[0] == a[0]:
                     a = a / a[0]
                 elif self.k_conc.isChecked():               # Beer-Lambert: µM, with this wavelength's ε
                     eps = self.k_wls.eps_at(wl) or derived.get(wl)
@@ -2655,6 +2758,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
                     errors[lab] = sd
                     n_avg = max(n_avg, int((n > 1).sum()))
                 series.append((lab, self.series_colors.get(lab, COLORS[k % len(COLORS)]), t, a))
+                lab_wl[lab] = wl
                 k += 1
         lo_i, hi_i = self.k_interval()
         for col in cols:                                    # columns of kinetics tables (CSV files)
@@ -2684,6 +2788,8 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
         n_out = sum(int(m.sum()) for m in masks.values())
         self._kin_series = series
         self._kin_unit = unit
+        self._fill_eps_table(self._kin_fits, lab_wl if not (self.k_norm.isChecked() or self.k_sv.isChecked()
+                                                            or self.k_conc.isChecked()) else {})
         if canvas is None:
             text = series_widgets.fit_text(self._kin_fits, unit)
             self.k_results.setText(f"<span style='color:{theme.T['text']}'>{text}</span>")
@@ -3088,7 +3194,7 @@ class MainWindow(graph_tools.GraphTools, experiments.ExperimentTabs, QtWidgets.Q
 
     SETTINGS = ('mode', 'offset', 'layout_mode', 'sm_method', 'sm_window', 'sm_poly', 'sm_sigma', 'deriv', 'deriv_method',
                 'base_mode', 'zero_wl', 'zero_wl2', 'norm_lo', 'norm_hi', 'peaks_on', 'prom_pct', 'peak_lo', 'peak_hi', 'legend_on',
-                'k_win', 'k_signal', 'k_avg', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
+                'k_win', 'k_signal', 'k_avg', 'k_c0', 'k_sv', 'k_norm', 'k_lines', 'k_conc', 'k_path', 'hide_blanks', 'mask_over', 'k_tunit', 'k_aspect',
                 'col_map', 'col_rev', 'line_w', 'top_axis', 'ht_limit', 'cd_unit', 'cd_conc', 'cd_path', 'cd_res', 'ir_y', 'atr_on', 'spikes_on', 'bg_mode', 'bg_width', 'ka2_on', 'anchor_text', 'anchor_curve', 'd2_panel', 'k_band', 'font_family', 'font_tick', 'font_label', 'font_legend', 'frame',
                 'ticks_dir', 'minor_on', 'grid_mode', 'comma')
 

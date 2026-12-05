@@ -37,6 +37,16 @@ def _linear(x, a, b):
     return a + b * x
 
 
+def _sv(x, F0, Ksv):
+    """Stern-Volmer quenching: F = F0 / (1 + Ksv [Q]) (F0/F = 1 + Ksv [Q])."""
+    return F0 / (1 + Ksv * x)
+
+
+def _binding(x, y0, dy, Kd):
+    """1:1 binding with the titrant in excess: the signal goes from y0 to y0 + dy as x / (Kd + x)."""
+    return y0 + dy * x / (Kd + x)
+
+
 def _pka(x, low, high, pKa, n):
     return low + (high - low) / (1 + 10 ** (n * (pKa - x)))
 
@@ -78,6 +88,10 @@ MODELS = {
     'exp2': ('Two exponentials', 'y = A₁·e^(−k₁·x) + A₂·e^(−k₂·x) + C', _exp2, ('A1', 'k1', 'A2', 'k2', 'C')),
     'second': ('Second order', 'y = A / (1 + k·x) + C', _second, ('A', 'k', 'C')),
     'linear': ('Linear (zero order)', 'y = a + b·x', _linear, ('a', 'b')),
+    'sv': ('Stern–Volmer quenching', 'F = F₀ / (1 + K_SV·[Q])   (F₀/F = 1 + K_SV·[Q]); x: the quencher concentration',
+           _sv, ('F0', 'Ksv')),
+    'binding': ('Binding 1:1 (saturation)', 'y = y₀ + Δy·x / (K_d + x), titrant in excess; K_a = 1/K_d; x: its '
+                'concentration', _binding, ('y0', 'dy', 'Kd')),
     'abc': ('Consecutive (A → B → C)', 'y = yA·[A] + yB·[B] + yC·[C], with A → B (k₁), B → C (k₂)', _consecutive,
             ('yA', 'yB', 'yC', 'k1', 'k2')),
     'pka': ('pKa', 'y = low + (high − low) / (1 + 10^(n·(pKa − x)))', _pka, ('low', 'high', 'pKa', 'n')),
@@ -195,6 +209,9 @@ class FitResult:
                 k, ek = p['k' + i]
                 if k > 0:
                     out['t½' + sub] = (math.log(2) / k, math.log(2) / k ** 2 * ek)
+        elif self.model == 'binding' and p['Kd'][0] > 0:
+            kd, ek = p['Kd']
+            out['K_a'] = (1 / kd, ek / kd ** 2)
         elif self.model == 'second' and p['k'][0] > 0:
             k, ek = p['k']
             out['t½'] = (1 / k, ek / k ** 2)                 # the time to lose half of A
@@ -257,7 +274,7 @@ class FitResult:
 
 
 def _label(name):
-    return {'yA': 'y_A', 'yB': 'y_B', 'yC': 'y_C', 'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂', 'pKa3': 'pKa₃',
+    return {'Ksv': 'K_SV', 'Kd': 'K_d', 'dy': 'Δy', 'F0': 'F₀', 'yA': 'y_A', 'yB': 'y_B', 'yC': 'y_C', 'A1': 'A₁', 'A2': 'A₂', 'k1': 'k₁', 'k2': 'k₂', 'pKa1': 'pKa₁', 'pKa2': 'pKa₂', 'pKa3': 'pKa₃',
             'pKa4': 'pKa₄', 'y0': 'y₀', 'y1': 'y₁', 'y2': 'y₂', 'y3': 'y₃', 'y4': 'y₄'}.get(name, name)
 
 
@@ -419,6 +436,12 @@ def _fit(model, f, x, y):
         if best is None:
             raise RuntimeError('no start converged')
         return best[1], best[2]
+    if model == 'sv':
+        y_end = y1 if y1 else 1e-12
+        ksv = max((y0 / y_end - 1) / max(float(x[-1] - x[0]), 1e-12), 1e-9)
+        return curve_fit(f, x, y, p0=[y0, ksv], **kw)
+    if model == 'binding':
+        return curve_fit(f, x, y, p0=[y0, (y1 - y0) * 1.5, float(np.median(x)) or span / 2 or 1.0], **kw)
     if model == 'pka':
         lo, hi = y0, y1
         mid = (lo + hi) / 2
